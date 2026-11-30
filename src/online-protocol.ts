@@ -100,3 +100,18 @@ export interface OnlineInvite {
   at: string;
   status: 'pending' | 'accepted' | 'declined' | 'expired';
 }
+/** 流量热窗口:任何协议收发后,本机维持快轮此时长(实测痛点:对局结束/退出广播落在
+ *  对端 60s 空闲轮询的周期尾部,"一边永远慢半拍";热窗把收退局/心跳的延迟钉在 5s 内)。 */
+export const POLL_HOT_WINDOW_MS = 2 * 60 * 1000;
+
+/** 自适应轮询间隔(纯函数,便于测试):会话/撮合窗口/流量热窗内 → min(5s, pollMs);
+ *  全冷才回落到配置的 pollMs。pollMs≤0 表示关闭自动轮询,由调用方处理。 */
+export function computePollDelayMs(
+  sp: { session: unknown; invites: Array<{ status: string; at: string }>; lastTrafficAt: number },
+  pollMs: number,
+  now = Date.now(),
+): number {
+  const inMatch = sp.invites.some((i) => i.status === 'pending' || (i.status === 'accepted' && now - Date.parse(i.at) < 20 * 60 * 1000));
+  const hot = Boolean(sp.session) || inMatch || now - (sp.lastTrafficAt || 0) < POLL_HOT_WINDOW_MS;
+  return hot ? Math.min(5000, pollMs) : pollMs;
+}

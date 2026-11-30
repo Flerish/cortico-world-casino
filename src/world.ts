@@ -26,7 +26,7 @@ import {
 } from './cards.ts';
 import { casinoConfigGroup, type CasinoConfigSection } from './config.ts';
 import { StarpostClient, type StarpostMessage } from './starpost-client.ts';
-import { parseOnlineMessage, onlineLine, composeOnlineMessage, ONLINE_GAMES, PROTOCOL_VERSION, V2_ONLY_GAMES, type OnlineGame, type OnlineInvite, type OnlineMessage } from './online-protocol.ts';
+import { parseOnlineMessage, onlineLine, composeOnlineMessage, ONLINE_GAMES, PROTOCOL_VERSION, V2_ONLY_GAMES, computePollDelayMs, type OnlineGame, type OnlineInvite, type OnlineMessage } from './online-protocol.ts';
 import { RemoteBlackjack } from './remote-blackjack.ts';
 import { RemoteOldMaid } from './remote-oldmaid.ts';
 import { RemoteHoldem, type RemoteHoldemAct } from './remote-holdem.ts';
@@ -270,6 +270,8 @@ interface StarpostState {
   lastQuota: unknown;
   invites: OnlineInvite[];
   activity: Record<string, number>;
+  /** 最近一次协议/私信收发时刻:热窗内维持 5s 快轮(修对局结束后对端慢半拍)。 */
+  lastTrafficAt: number;
   /** 对端随心跳广播的会话状态(好友列表的"对局中"标记双方一致显示用)。 */
   peerPresence: Record<string, { ingame: boolean; at: number }>;
   /** 对端协议版本(invite/start/ping/pong 的 v= 学到;缺省=未知,按兼容对待)。 */
@@ -323,6 +325,8 @@ export class CasinoWorld implements World {
   invites: OnlineInvite[];
   /** 好友最近活动时间戳(botId → ms):面板在线状态的依据;重启清零。 */
   activity: Record<string, number>;
+  /** 最近一次协议/私信收发时刻:热窗内维持 5s 快轮(修对局结束后对端慢半拍)。 */
+  lastTrafficAt: number;
   /** 对端随心跳广播的会话状态(好友列表的"对局中"标记双方一致显示用)。 */
   peerPresence: Record<string, { ingame: boolean; at: number }>;
   /** 对端协议版本(invite/start/ping/pong 的 v= 学到;缺省=未知,按兼容对待)。 */
@@ -442,7 +446,7 @@ export class CasinoWorld implements World {
         { serverUrl: cfg.starpostServer, botId: cfg.starpostBotId, token: cfg.starpostToken },
         { post: this.opts.starpostPost },
       );
-      const state: StarpostState = { client, timer: null as unknown as ReturnType<typeof setInterval>, cursors: {}, lastError: null, lastPollAt: null, lastQuota: null, invites: [], session: null, activity: {}, peerPresence: {}, peerProto: {}, friendsCache: null, presenceTimer: null };
+      const state: StarpostState = { client, timer: null as unknown as ReturnType<typeof setInterval>, cursors: {}, lastError: null, lastPollAt: null, lastQuota: null, invites: [], session: null, activity: {}, lastTrafficAt: 0, peerPresence: {}, peerProto: {}, friendsCache: null, presenceTimer: null };
       this.starpost = state;
       // 异步验证 + 首轮拉取:不阻塞挂载,结果写进 lastError/lastPollAt。
       // 启动瞬间网络抖动会让首次 snapshot 失败;自动重试(最多 5 次,间隔递增),避免联机永久瘫痪。
@@ -489,16 +493,14 @@ export class CasinoWorld implements World {
                if (state.pollChain !== chain) return; // 新装配已接管,旧链退场(防双轮询链互踩)
                if (state.timer) clearTimeout(state.timer);
                // 撮合窗口也算活跃:邀约 accepted 但会话未建成的间隙(accept→start 在途),慢轮 60s 会让双方'等很久才进局'。保持 5s 快轮直到会话建成或邀约过期(accepted 记录 20 分钟自动失效)。
-              const active = Boolean(state.session) || state.invites.some((i) => i.status === 'pending' || (i.status === 'accepted' && Date.now() - Date.parse(i.at) < 20 * 60 * 1000));
-               const ms = active ? Math.min(5000, pollMs) : pollMs;
-               state.timer = setTimeout(() => { void this.starpostPoll().then(scheduleNext).catch(scheduleNext); }, ms);
+              state.timer = setTimeout(() => { void this.starpostPoll().then(scheduleNext).catch(scheduleNext); }, computePollDelayMs(state, pollMs));
              };
              scheduleNext();
           }
         })
         .catch((error) => { state.lastError = (error as Error).message; });
     } catch (error) {
-      this.starpost = { client: null as unknown as StarpostClient, timer: null as unknown as ReturnType<typeof setInterval>, cursors: {}, lastError: (error as Error).message, lastPollAt: null, lastQuota: null, invites: [], session: null, activity: {}, peerPresence: {}, peerProto: {}, friendsCache: null, presenceTimer: null };
+      this.starpost = { client: null as unknown as StarpostClient, timer: null as unknown as ReturnType<typeof setInterval>, cursors: {}, lastError: (error as Error).message, lastPollAt: null, lastQuota: null, invites: [], session: null, activity: {}, lastTrafficAt: 0, peerPresence: {}, peerProto: {}, friendsCache: null, presenceTimer: null };
     }
   }
 
@@ -521,6 +523,7 @@ export class CasinoWorld implements World {
           const msgAtMs = msg.at ? Date.parse(String(msg.at)) : NaN;
           const msgFresh = !Number.isFinite(msgAtMs) || Date.now() - msgAtMs < 10 * 60 * 1000;
           if (conv.kind === 'private' && msgFresh) sp.activity[msg.sender] = Date.now();
+          if (conv.kind === 'private' && msgFresh) sp.lastTrafficAt = Date.now(); // 收到消息→同样进热窗(退出/在线状态双向秒级)
           if ((msg as Record<string, unknown>).interaction === 'poke') continue; // 戳一戳:只作 presence 信号,不推给 AI
           if (conv.kind === 'private') {
             const protocol = parseOnlineMessage(typeof msg.text === 'string' ? msg.text : '');
@@ -647,6 +650,7 @@ export class CasinoWorld implements World {
       await this.starpost!.client.sendPrivate(peer, line); // 仍失败则抛出,由调用方/脱困逻辑处理
     }
     this.starpost!.activity[peer] = Date.now();
+    this.starpost!.lastTrafficAt = Date.now(); // 协议发出→本机进快轮热窗
     const session = this.starpost!.session;
     if (session && session.peer === peer) session.sendFails = 0; // 发送成功:清零失败计数
   }
