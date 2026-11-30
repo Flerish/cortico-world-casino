@@ -115,3 +115,14 @@ export function computePollDelayMs(
   const hot = Boolean(sp.session) || inMatch || now - (sp.lastTrafficAt || 0) < POLL_HOT_WINDOW_MS;
   return hot ? Math.min(5000, pollMs) : pollMs;
 }
+
+/** 心跳判活窗:10 分钟内有任何星邮往来视为在线(2 分钟密节律是主人定的"3 分钟灵敏判离线"地基)。 */
+export const PRESENCE_LIVE_MS = 10 * 60 * 1000;
+/** 离线好友的兜底探针间隔:30 分钟——双机同时重启不至于互等成永久离线,死收件箱每天至多 48 条。 */
+export const PRESENCE_PROBE_MS = 30 * 60 * 1000;
+
+/** 心跳到点判定(纯函数,便于回归):在线好友每拍都发;离线好友按探针间隔放行。 */
+export function presencePingDue(now: number, lastSeen: number, lastProbe: number, liveMs = PRESENCE_LIVE_MS, probeMs = PRESENCE_PROBE_MS): boolean {
+  const live = now - lastSeen < liveMs;
+  return live || now - lastProbe >= probeMs;
+}

@@ -26,7 +26,7 @@ import {
 } from './cards.ts';
 import { casinoConfigGroup, type CasinoConfigSection } from './config.ts';
 import { StarpostClient, type StarpostMessage } from './starpost-client.ts';
-import { parseOnlineMessage, onlineLine, composeOnlineMessage, ONLINE_GAMES, PROTOCOL_VERSION, V2_ONLY_GAMES, computePollDelayMs, type OnlineGame, type OnlineInvite, type OnlineMessage } from './online-protocol.ts';
+import { parseOnlineMessage, onlineLine, composeOnlineMessage, ONLINE_GAMES, PROTOCOL_VERSION, V2_ONLY_GAMES, computePollDelayMs, presencePingDue, PRESENCE_LIVE_MS, PRESENCE_PROBE_MS, type OnlineGame, type OnlineInvite, type OnlineMessage } from './online-protocol.ts';
 import { RemoteBlackjack } from './remote-blackjack.ts';
 import { RemoteOldMaid } from './remote-oldmaid.ts';
 import { RemoteHoldem, type RemoteHoldemAct } from './remote-holdem.ts';
@@ -274,6 +274,8 @@ interface StarpostState {
   lastTrafficAt: number;
   /** 对端随心跳广播的会话状态(好友列表的"对局中"标记双方一致显示用)。 */
   peerPresence: Record<string, { ingame: boolean; at: number }>;
+  /** 离线好友最近一次兜底探针时刻(节律:在线每拍发,离线 30 分钟一枚)。 */
+  presenceProbeAt: Record<string, number>;
   /** 对端协议版本(invite/start/ping/pong 的 v= 学到;缺省=未知,按兼容对待)。 */
   peerProto: Record<string, number>;
   friendsCache: { fetchedAt: number; list: Array<{ id: string; nickname?: string; bot: boolean }> } | null;
@@ -329,6 +331,8 @@ export class CasinoWorld implements World {
   lastTrafficAt: number;
   /** 对端随心跳广播的会话状态(好友列表的"对局中"标记双方一致显示用)。 */
   peerPresence: Record<string, { ingame: boolean; at: number }>;
+  /** 离线好友最近一次兜底探针时刻(节律:在线每拍发,离线 30 分钟一枚)。 */
+  presenceProbeAt: Record<string, number>;
   /** 对端协议版本(invite/start/ping/pong 的 v= 学到;缺省=未知,按兼容对待)。 */
   peerProto: Record<string, number>;
   /** 好友列表缓存(15s 过期,避免面板 1s 刷新直打星邮服务器)。 */
@@ -446,7 +450,7 @@ export class CasinoWorld implements World {
         { serverUrl: cfg.starpostServer, botId: cfg.starpostBotId, token: cfg.starpostToken },
         { post: this.opts.starpostPost },
       );
-      const state: StarpostState = { client, timer: null as unknown as ReturnType<typeof setInterval>, cursors: {}, lastError: null, lastPollAt: null, lastQuota: null, invites: [], session: null, activity: {}, lastTrafficAt: 0, peerPresence: {}, peerProto: {}, friendsCache: null, presenceTimer: null };
+      const state: StarpostState = { client, timer: null as unknown as ReturnType<typeof setInterval>, cursors: {}, lastError: null, lastPollAt: null, lastQuota: null, invites: [], session: null, activity: {}, lastTrafficAt: 0, peerPresence: {}, peerProto: {}, presenceProbeAt: {}, friendsCache: null, presenceTimer: null };
       this.starpost = state;
       // 异步验证 + 首轮拉取:不阻塞挂载,结果写进 lastError/lastPollAt。
       // 启动瞬间网络抖动会让首次 snapshot 失败;自动重试(最多 5 次,间隔递增),避免联机永久瘫痪。
@@ -465,7 +469,7 @@ export class CasinoWorld implements World {
           state.friendsCache = { fetchedAt: Date.now(), list: (snap?.friendProfiles ?? []).map((p: Record<string, unknown>) => ({ id: String(p.botId ?? p.id ?? ''), nickname: p.nickname as string | undefined, bot: p.accountType === 'bot' })) };
           void this.starpostPoll();
           const pollMs = Math.max(0, Math.floor(Number(cfg.starpostPollMs) || 0));
-          // presence 心跳:对好友周期性 poke(不耗消息配额),双方开桌即互为在线;停桌 10 分钟后自然转灰。
+          // presence 心跳:对好友周期性 ping(私聊消息,耗配额;离线挂起见 presenceTick),双方互 ping 即在线。
           if (state.presenceTimer) clearInterval(state.presenceTimer);
           const presenceTick = async (): Promise<void> => {
             try {
@@ -474,12 +478,23 @@ export class CasinoWorld implements World {
               // 在线判定靠心跳:向 bot 好友发协议 ping(私聊消息,对端静默回 pong)——双方互相保活。
               // 旧 poke 是服务器侧 rpc,对方收件箱里不产生消息,activity 永远不更新(双双显示离线的根因)。
               const myInGame = state.session ? 1 : 0;
+              // 离线挂起(修主人实测"对方下线了还在给她发消息"):ping 是私聊消息,对已关闭的
+              // 程序发只会堆进对方收件箱(下次开机成百条积压),还吃每日消息配额(ping+pong 双算)。
+              // 判活=10 分钟内有任何往来;挂起后每 30 分钟一枚兜底探针(双机同重启不至于互等
+              // 成永久离线);对方真上线其首轮 ping 会立刻把我们这边的节律拉满。
+              const nowMs = Date.now();
+              let pinged = 0;
               for (const f of state.friendsCache.list) {
                 if (f.id === client.botId || !f.bot) continue;
+                const lastSeen = Math.max(state.activity[f.id] ?? 0, state.peerPresence[f.id]?.at ?? 0);
+                const live = nowMs - lastSeen < PRESENCE_LIVE_MS;
+                if (!presencePingDue(nowMs, lastSeen, state.presenceProbeAt[f.id] ?? 0)) continue;
                 await client.sendPrivate(f.id, onlineLine('ping', ['ingame=' + myInGame, 'v=' + PROTOCOL_VERSION])).catch(() => {});
+                if (!live) state.presenceProbeAt[f.id] = nowMs;
+                pinged++;
               }
               state.lastError = null;
-              console.log(`[casino] presence 心跳:${state.friendsCache?.list.filter((f) => f.bot).length ?? 0} 个 bot 好友已 ping`);
+              console.log(`[casino] presence 心跳:${pinged} 个 bot 好友已 ping(离线好友挂起,30 分钟兜底探针)`);
             } catch (e) { console.log(`[casino] presence 心跳失败(下一轮重试):${(e as Error).message}`); }
           };
           if (state.presenceTimer) clearInterval(state.presenceTimer); // 重装配先清旧心跳,防止翻倍
@@ -500,7 +515,7 @@ export class CasinoWorld implements World {
         })
         .catch((error) => { state.lastError = (error as Error).message; });
     } catch (error) {
-      this.starpost = { client: null as unknown as StarpostClient, timer: null as unknown as ReturnType<typeof setInterval>, cursors: {}, lastError: (error as Error).message, lastPollAt: null, lastQuota: null, invites: [], session: null, activity: {}, lastTrafficAt: 0, peerPresence: {}, peerProto: {}, friendsCache: null, presenceTimer: null };
+      this.starpost = { client: null as unknown as StarpostClient, timer: null as unknown as ReturnType<typeof setInterval>, cursors: {}, lastError: (error as Error).message, lastPollAt: null, lastQuota: null, invites: [], session: null, activity: {}, lastTrafficAt: 0, peerPresence: {}, peerProto: {}, presenceProbeAt: {}, friendsCache: null, presenceTimer: null };
     }
   }
 
@@ -650,7 +665,9 @@ export class CasinoWorld implements World {
       await this.starpost!.client.sendPrivate(peer, line); // 仍失败则抛出,由调用方/脱困逻辑处理
     }
     this.starpost!.activity[peer] = Date.now();
-    this.starpost!.lastTrafficAt = Date.now(); // 协议发出→本机进快轮热窗
+    // 热窗只认对局类消息:ping/pong 是机器心跳,若也进热窗,每 2 分钟心跳
+    // 会把本机轮询永久钉在 5 秒快轮(自激);空闲只靠真消息/撮合提速。
+    if (!/^@casino (ping|pong)/.test(line)) this.starpost!.lastTrafficAt = Date.now();
     const session = this.starpost!.session;
     if (session && session.peer === peer) session.sendFails = 0; // 发送成功:清零失败计数
   }
