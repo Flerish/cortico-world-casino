@@ -185,3 +185,57 @@ describe('新功能: 配额耗尽/链路中断局间自动脱困', () => {
     await world.stop();
   });
 });
+
+describe('ENV_PROMPT 瘦身:规则书按需取回(rules 动作 + 首次回合提示)', () => {
+  function mkWorld(): CasinoWorld {
+    const ctx = fakeWorldContext(CASINO, { scratchDir });
+    Object.assign(ctx.cfg, { dealDelayMs: 0 } as Partial<typeof CASINO_DEFAULTS>);
+    return new CasinoWorld({ cfg: ctx.cfg, timezone: 'Asia/Shanghai', dataDir: ctx.dataDir, botDir: ctx.botDir, rng: () => 0 });
+  }
+  async function tool(world: CasinoWorld, name: string, args: Record<string, unknown>): Promise<any> {
+    const w2 = world as unknown as { handleTool: (n: string, a: Record<string, unknown>) => Promise<string> };
+    return w2.handleTool(name, args);
+  }
+
+  it('casino_table rules 动作:三游戏各返回完整规则书,含关键术语', async () => {
+    const world = mkWorld();
+    const host = new FakeHost();
+    await world.start(host);
+    for (const [game, needle] of [['oldmaid', '鬼牌'], ['holdem', '底牌'], ['hanafuda', 'koikoi']] as const) {
+      const text = await tool(world, 'casino_table', { action: 'rules', game });
+      expect(typeof text).toBe('string');
+      expect(text.length).toBeGreaterThan(150);
+      expect(text).toContain(needle);
+    }
+    // 空桌默认态:无进行中游戏时给出引导而非报错。
+    const idle = await tool(world, 'casino_table', { action: 'rules' });
+    expect(idle).toContain('没有进行中的游戏');
+    await world.stop();
+  });
+
+  it('声明同步:casino_table 的 action enum 含 rules,描述提到按需取规则', () => {
+    const decl = CASINO_TOOL_DECLS.find((d) => d.name === 'casino_table')!;
+    const props = (decl.parameters as any).properties;
+    expect(props.action.enum).toContain('rules');
+    expect(props.game.enum).toEqual(['blackjack', 'oldmaid', 'holdem', 'hanafuda']);
+    expect(decl.description).toContain('rules');
+  });
+
+  it('首次回合通知拼"取规则书"提示,第二次不再拼(挂载级去重)', async () => {
+    const world = mkWorld();
+    const host = new FakeHost();
+    await world.start(host);
+    // 开一局花札并让 AI 回合通知触发两次(经面板开局→发牌→轮 AI 时通知)。
+    const w = world as unknown as { startHanafuda: () => void; notifyHanafudaTurn: () => void; rulesReminded: Set<string> };
+    w.startHanafuda();
+    w.notifyHanafudaTurn();
+    const first = host.events.filter((e) => e.type === 'hanafuda.turn').at(-1)!;
+    expect(first.text).toContain('rules');
+    expect(first.text).toContain('第一次玩');
+    w.notifyHanafudaTurn();
+    const second = host.events.filter((e) => e.type === 'hanafuda.turn').at(-1)!;
+    expect(second.text.includes('第一次玩')).toBe(false); // 同会话只提示一次
+    expect(w.rulesReminded.has('hanafuda')).toBe(true);
+    await world.stop();
+  });
+});

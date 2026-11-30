@@ -141,13 +141,14 @@ export const CASINO_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   {
     name: 'casino_table',
     description:
-      'Read the Moonlit Table state: which game is on the table (blackjack or Old Maid), whose turn, all visible cards and counts, and the running score. Actions: "status", "history".',
+      'Read the Moonlit Table state: which game is on the table, whose turn, all visible cards and counts, and the running score. Actions: "status", "history", "rules" (full rulebook of a game on demand - oldmaid/holdem/hanafuda are NOT in your system prompt; fetch them before or right after starting such a game).',
     tags: ['read'],
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        action: { type: 'string', enum: ['status', 'history'], description: 'What to read.' },
+        action: { type: 'string', enum: ['status', 'history', 'rules'], description: 'What to read.' },
+        game: { type: 'string', enum: ['blackjack', 'oldmaid', 'holdem', 'hanafuda'], description: 'For "rules": which game\'s rulebook. Defaults to the game currently on the table.' },
         limit: { type: 'number', description: 'For "history": how many recent records, 1-20. Default 10.' },
       },
       required: ['action'],
@@ -853,6 +854,15 @@ export class CasinoWorld implements World {
     session.handsTotal++;
     this.bankScheduleNext();
   }
+  /** 本次挂载内已提醒过规则书位置的游戏(开局/首个回合事件各提示一次,防每回合刷屏)。 */
+  private readonly rulesReminded = new Set<string>();
+  /** 首次玩某非主打游戏时拼在回合通知尾部的取规则提示;之后返回空串。 */
+  private rulesNudge(game: string): string {
+    if (game === 'blackjack' || this.rulesReminded.has(game)) return '';
+    this.rulesReminded.add(game);
+    return this.mt().rulesNudgeTail(game);
+  }
+
   /** 21 点:庄家端处理客座动作(bet/hit/stand/double)。 */
   private async bankApplyBlackjackAct(session: OnlineSessionShape, engine: RemoteBlackjack, act: string, tokens: string[], at: string): Promise<void> {
     try {
@@ -1406,6 +1416,16 @@ export class CasinoWorld implements World {
   private toolTable(args: Record<string, unknown>): string {
     const mt = this.mt();
     const state = this.state!;
+    // 按需读规则书(ENV_PROMPT 瘦身:三游戏规则不再常驻 system 前缀,开局事件会提示这里取)。
+    // 不带 game 参数时按桌上正在进行的游戏返回;21 点规则仍在环境提示词里(主打游戏)。
+    if (String(args.action ?? '') === 'rules') {
+      const want = String(args.game ?? '') || (state.game ?? '');
+      if (want === 'oldmaid') return mt.rulesOldMaid;
+      if (want === 'holdem') return mt.rulesHoldem(this.opts.cfg.maxBet, this.opts.cfg.holdemBlind);
+      if (want === 'hanafuda') return mt.rulesHanafuda;
+      if (want === 'blackjack') return mt.rulesBlackjackBrief;
+      return mt.rulesNoGameOnTable;
+    }
     if (String(args.action ?? '') === 'history') {
       const limit = Math.min(Math.max(Math.floor(Number(args.limit ?? 10)) || 10, 1), 20);
       const out: string[] = [];
@@ -2806,7 +2826,7 @@ export class CasinoWorld implements World {
       source: this.id,
       origin: 'internal',
       senderKey: this.id,
-      text,
+      text: text + this.rulesNudge('holdem'),
     }, { trigger: 'flush' });
   }
 
@@ -3214,7 +3234,7 @@ export class CasinoWorld implements World {
       source: this.id,
       origin: 'internal',
       senderKey: this.id,
-      text: this.mt().hanafudaTurnNotify,
+      text: this.mt().hanafudaTurnNotify + this.rulesNudge('hanafuda'),
     }, { trigger: 'flush' });
   }
 
@@ -3729,7 +3749,7 @@ export class CasinoWorld implements World {
       source: this.id,
       origin: 'internal',
       senderKey: this.id,
-      text: mt.oldMaidTurnNotify(this.state!.oldmaid!.playerHand.length),
+      text: mt.oldMaidTurnNotify(this.state!.oldmaid!.playerHand.length) + this.rulesNudge('oldmaid'),
     }, { trigger: 'flush' });
   }
 

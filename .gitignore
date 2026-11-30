@@ -2,3 +2,4 @@ node_modules/
 dist/
 *.log
 .scratch-hana/
+.scratch-rules.json
