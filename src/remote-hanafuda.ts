@@ -78,6 +78,8 @@ export class RemoteHanafuda {
   chips: { bank: number; player: number };
   handsPlayed = 0;
   lastSettle: RemoteHanafudaSettle | null = null;
+  /** 战报素材:本局关键手流水(成役/喊こいこい时刻),随 settle 传双方供复盘解说。 */
+  private keyLog: string[] = [];
   state: RemoteHanafudaState | null = null;
   private readonly opts: RemoteHanafudaOptions;
   private readonly rng: () => number;
@@ -103,6 +105,7 @@ export class RemoteHanafuda {
     }
     const firstMover: 'bank' | 'player' = this.handsPlayed % 2 === 0 ? 'player' : 'bank';
     this.firstMover = firstMover;
+    this.keyLog = []; // 战报每局从零积累
     this.state = {
       bankHand: deck.slice(0, 8),
       playerHand: deck.slice(8, 16),
@@ -244,6 +247,8 @@ export class RemoteHanafuda {
     if (now > st.turnStartScore && yaku.hits.length > 0) {
       st.phase = 'decide';
       st.newYaku = yaku.hits.map((x) => `${x.name} ${x.points}文`);
+      // 战报素材:成役时刻(谁、什么役、当时役分对比)。
+      this.keyLog.push(`${who === 'bank' ? '庄' : '客'}成役 ${st.newYaku.join('/')}(${st.bankScore}对${st.playerScore})`);
       return;
     }
     st.newYaku = [];
@@ -279,6 +284,7 @@ export class RemoteHanafuda {
     if (st.done) throw new Error('本局已结束');
     if (st.phase !== 'decide' || st.turn !== 'player') throw new Error('现在没有成役决策要做');
     st.playerKoikoi = true;
+    this.keyLog.push(`客喊こいこい(${st.newYaku.join('/')} 暂不收,赌${st.playerScore + 1}+ 文)`);
     this.endTurnAfterDecide('player');
   }
 
@@ -303,6 +309,7 @@ export class RemoteHanafuda {
     if (st.done) throw new Error('本局已结束');
     if (st.phase !== 'decide' || st.turn !== 'bank') throw new Error('现在没有庄家的成役决策');
     st.bankKoikoi = true;
+    this.keyLog.push(`庄喊こいこい(${st.newYaku.join('/')} 暂不收)`);
     this.endTurnAfterDecide('bank');
   }
   /** 庄家成役收手结算。 */
@@ -364,6 +371,7 @@ export class RemoteHanafuda {
     st.done = true;
     st.winner = 'draw';
     st.score = 0;
+    this.keyLog.push('流局(双方手牌山札打空,零分)');
     this.handsPlayed++;
     this.lastSettle = { winner: 'push', delta: 0, reason: '双方都没收手,流局', playerChips: this.chips.player, bankChips: this.chips.bank, score: 0 };
   }
@@ -378,6 +386,7 @@ export class RemoteHanafuda {
     if (this.opts.sevenDouble !== false && score >= 7) score *= 2;
     if (oppKoikoi) score *= 2;
     st.score = score;
+    this.keyLog.push(`${winner === 'bank' ? '庄' : '客'}收手 ${score} 文${oppKoikoi ? '(对方喊过こいこい,翻倍)' : ''}`);
     const delta = winner === 'player' ? score : -score;
     this.chips.player += delta;
     this.chips.bank -= delta;
@@ -423,7 +432,7 @@ export class RemoteHanafuda {
   settleParts(): string[] | null {
     if (!this.lastSettle) return null;
     const s = this.lastSettle;
-    return [`result=${s.winner}`, `delta=${s.delta >= 0 ? '+' : ''}${s.delta}`, `chips=${s.bankChips}:${s.playerChips}`, `hands=${this.handsPlayed}`, `score=${s.score}`, `reason=${encodeURIComponent(s.reason)}`];
+    return [`result=${s.winner}`, `delta=${s.delta >= 0 ? '+' : ''}${s.delta}`, `chips=${s.bankChips}:${s.playerChips}`, `hands=${this.handsPlayed}`, `score=${s.score}`, `reason=${encodeURIComponent(s.reason)}`, `recap=${encodeURIComponent(this.keyLog.join(' → ') || '平静的一局')}`];
   }
 
   handDetail(): string {

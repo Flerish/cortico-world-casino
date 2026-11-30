@@ -533,6 +533,30 @@ describe('双 world 联机对局(主机权威)', () => {
     await guest.stop();
   });
 
+  it('协议版本握手:invite 不带 kv(v1 兼容),start/ping 带 v;对端探明为 v1 时花札邀约被拦截', async () => {
+    // 发送形态:invite 严禁 kv/多余裸词(v1 校验 bare.length===1,带 kv 会被老版本丢整条)。
+    expect(composeOnlineMessage('invite', 'hanafuda')).toBe('@casino invite hanafuda');
+    expect(composeOnlineMessage('accept', 'hanafuda')).toBe('@casino accept hanafuda');
+    // 解析兼容:带 v= 的 invite 新老解析都能处理(kv 宽松)。
+    expect(parseOnlineMessage('@casino invite hanafuda v=2')?.action).toBe('invite');
+    const a = onlineWorld('23477');
+    const b = onlineWorld('23489');
+    const aFake = new FakeHost();
+    const bFake = new FakeHost();
+    await a.start(aFake); await b.start(bFake); await wait();
+    // 模拟探明:对端 pong 带 v=1(老插件)。
+    net.deliver('23477', '23489', '@casino pong ingame=0 v=1');
+    await poll(a); await wait();
+    const protoA = a as unknown as { starpost: { peerProto: Record<string, number> } };
+    expect(protoA.starpost.peerProto['23489']).toBe(1);
+    // 花札邀约被版本闸门拦截;经典游戏放行。
+    const blocked = await tool(a, { action: 'invite', target: '23489', game: 'hanafuda' });
+    expect(blocked.error).toContain('插件版本较老');
+    const ok = await tool(a, { action: 'invite', target: '23489', game: 'blackjack' });
+    expect(ok.sent).toBe(true);
+    await a.stop(); await b.stop();
+  });
+
   it('花札全流程:双方 AI 各自动作(系统不再代打),驱动到收手结算', async () => {
     const host = onlineWorld('21477');
     const guest = onlineWorld('21489');
@@ -605,6 +629,9 @@ describe('双 world 联机对局(主机权威)', () => {
     }
     expect(hostFake.events.some((e) => e.type === 'casino.online_result')).toBe(true);
     expect(guestFake.events.some((e) => e.type === 'casino.online_result')).toBe(true);
+    // 战报回填:结算事件带「战报:」流水(AI 解说素材),两机都收到。
+    expect(hostFake.events.filter((e) => e.type === 'casino.online_result').at(-1)!.text.includes('战报:')).toBe(true);
+    expect(guestFake.events.filter((e) => e.type === 'casino.online_result').at(-1)!.text.includes('战报:')).toBe(true);
     // 分数播报一致性(回归:胜负文案曾与筹码数字相反):庄家端"我赢/我输"必须与筹码增量同向
     // (筹码跨手累计,所以拿上一条结算的快照做基准,而不是拿对方比)。
     for (const fake of [hostFake, guestFake]) {

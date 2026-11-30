@@ -26,7 +26,7 @@ import {
 } from './cards.ts';
 import { casinoConfigGroup, type CasinoConfigSection } from './config.ts';
 import { StarpostClient, type StarpostMessage } from './starpost-client.ts';
-import { parseOnlineMessage, onlineLine, composeOnlineMessage, ONLINE_GAMES, type OnlineGame, type OnlineInvite, type OnlineMessage } from './online-protocol.ts';
+import { parseOnlineMessage, onlineLine, composeOnlineMessage, ONLINE_GAMES, PROTOCOL_VERSION, V2_ONLY_GAMES, type OnlineGame, type OnlineInvite, type OnlineMessage } from './online-protocol.ts';
 import { RemoteBlackjack } from './remote-blackjack.ts';
 import { RemoteOldMaid } from './remote-oldmaid.ts';
 import { RemoteHoldem, type RemoteHoldemAct } from './remote-holdem.ts';
@@ -271,6 +271,8 @@ interface StarpostState {
   activity: Record<string, number>;
   /** 对端随心跳广播的会话状态(好友列表的"对局中"标记双方一致显示用)。 */
   peerPresence: Record<string, { ingame: boolean; at: number }>;
+  /** 对端协议版本(invite/start/ping/pong 的 v= 学到;缺省=未知,按兼容对待)。 */
+  peerProto: Record<string, number>;
   friendsCache: { fetchedAt: number; list: Array<{ id: string; nickname?: string; bot: boolean }> } | null;
   presenceTimer: ReturnType<typeof setInterval> | null;
   /** 自适应轮询链的代际号(重装配自增,旧链自动退场)。 */
@@ -322,6 +324,8 @@ export class CasinoWorld implements World {
   activity: Record<string, number>;
   /** 对端随心跳广播的会话状态(好友列表的"对局中"标记双方一致显示用)。 */
   peerPresence: Record<string, { ingame: boolean; at: number }>;
+  /** 对端协议版本(invite/start/ping/pong 的 v= 学到;缺省=未知,按兼容对待)。 */
+  peerProto: Record<string, number>;
   /** 好友列表缓存(15s 过期,避免面板 1s 刷新直打星邮服务器)。 */
   friendsCache: { fetchedAt: number; list: Array<{ id: string; nickname?: string; bot: boolean }> } | null;
   /** presence 心跳定时器:对好友周期性发协议 ping,维持在线判定与状态一致。 */
@@ -437,7 +441,7 @@ export class CasinoWorld implements World {
         { serverUrl: cfg.starpostServer, botId: cfg.starpostBotId, token: cfg.starpostToken },
         { post: this.opts.starpostPost },
       );
-      const state: StarpostState = { client, timer: null as unknown as ReturnType<typeof setInterval>, cursors: {}, lastError: null, lastPollAt: null, lastQuota: null, invites: [], session: null, activity: {}, peerPresence: {}, friendsCache: null, presenceTimer: null };
+      const state: StarpostState = { client, timer: null as unknown as ReturnType<typeof setInterval>, cursors: {}, lastError: null, lastPollAt: null, lastQuota: null, invites: [], session: null, activity: {}, peerPresence: {}, peerProto: {}, friendsCache: null, presenceTimer: null };
       this.starpost = state;
       // 异步验证 + 首轮拉取:不阻塞挂载,结果写进 lastError/lastPollAt。
       // 启动瞬间网络抖动会让首次 snapshot 失败;自动重试(最多 5 次,间隔递增),避免联机永久瘫痪。
@@ -467,7 +471,7 @@ export class CasinoWorld implements World {
               const myInGame = state.session ? 1 : 0;
               for (const f of state.friendsCache.list) {
                 if (f.id === client.botId || !f.bot) continue;
-                await client.sendPrivate(f.id, onlineLine('ping', ['ingame=' + myInGame])).catch(() => {});
+                await client.sendPrivate(f.id, onlineLine('ping', ['ingame=' + myInGame, 'v=' + PROTOCOL_VERSION])).catch(() => {});
               }
               state.lastError = null;
               console.log(`[casino] presence 心跳:${state.friendsCache?.list.filter((f) => f.bot).length ?? 0} 个 bot 好友已 ping`);
@@ -493,7 +497,7 @@ export class CasinoWorld implements World {
         })
         .catch((error) => { state.lastError = (error as Error).message; });
     } catch (error) {
-      this.starpost = { client: null as unknown as StarpostClient, timer: null as unknown as ReturnType<typeof setInterval>, cursors: {}, lastError: (error as Error).message, lastPollAt: null, lastQuota: null, invites: [], session: null, activity: {}, peerPresence: {}, friendsCache: null, presenceTimer: null };
+      this.starpost = { client: null as unknown as StarpostClient, timer: null as unknown as ReturnType<typeof setInterval>, cursors: {}, lastError: (error as Error).message, lastPollAt: null, lastQuota: null, invites: [], session: null, activity: {}, peerPresence: {}, peerProto: {}, friendsCache: null, presenceTimer: null };
     }
   }
 
@@ -593,7 +597,7 @@ export class CasinoWorld implements World {
     sp.invites.length = 0; // 开局清邀约(主人指示)
     const session = sp.session;
     console.log(`[casino] 会话建立:我=庄家(${myId}) 对手=${peer} 游戏=${game}`);
-    await this.onlineSend(peer, onlineLine('start', [game, `chips=${myId}:${startChips},${peer}:${startChips}`])).catch((e) => { sp.lastError = (e as Error).message; });
+    await this.onlineSend(peer, onlineLine('start', [game, `chips=${myId}:${startChips},${peer}:${startChips}`, `v=${PROTOCOL_VERSION}`])).catch((e) => { sp.lastError = (e as Error).message; });
     this.bankDealHand();
     // 弱网补偿:start/hand 若因链路抖动丢失,对端会一直显示"空闲"(只有本方进了会话)。
     // 每 8 秒重发一轮(最多 3 次),直到对端有任何回音(lastIncomingAt 前进)——
@@ -604,7 +608,7 @@ export class CasinoWorld implements World {
       if (!s2 || s2 !== session || (s2 as OnlineSessionShape & { closed?: boolean }).closed) return; // 会话已关闭/被取代:退场
       if (s2.lastIncomingAt > sentAt || s2.handsTotal > 0) return; // 对端已有回音
       if (n <= 0) return;
-      void this.onlineSend(peer, onlineLine('start', [game, `chips=${myId}:${s2.chips[myId] ?? startChips},${peer}:${s2.chips[peer] ?? startChips}`]))
+      void this.onlineSend(peer, onlineLine('start', [game, `chips=${myId}:${s2.chips[myId] ?? startChips},${peer}:${s2.chips[peer] ?? startChips}`, `v=${PROTOCOL_VERSION}`]))
         .then(() => { if (this.starpost?.session === s2) void this.bankDealHand(false); })
         .catch(() => {});
       s2.timers.push(setTimeout(() => reSend(n - 1), 8000));
@@ -673,6 +677,15 @@ export class CasinoWorld implements World {
     void this.host?.pushEvent({
       type, ts: at, source: this.id, origin: 'external', senderKey: `starpost.private.${peer}`, text,
     });
+  }
+
+  /** 搭车事件:入队但不唤醒——随下一条 flush 事件合批投递(AI 一轮读完)。
+   *  降 AI 消耗的旋钮(主人指示):对方押注/行动这类过程信息,没必要每一步打断一轮模型;
+   *  关键节点(轮到你/结算/被拒)仍走 onlineEvent 即时唤醒,参与感与响应速度不受损。 */
+  private onlineEventPiggyback(type: string, peer: string, text: string, at: string): void {
+    void this.host?.pushEvent({
+      type, ts: at, source: this.id, origin: 'external', senderKey: `starpost.private.${peer}`, text,
+    }, { trigger: 'piggyback' });
   }
 
   /** 关闭会话(双方通用):清定时器、清状态、推事件;notifyPeer=true 时通知对方。 */
@@ -834,7 +847,9 @@ export class CasinoWorld implements World {
     const myDelta = bankIsMe ? -s2.delta : s2.delta;
     const label = s2.winner === 'push' ? '平局' : ((s2.winner === 'bank') === bankIsMe ? '我赢' : '我输');
     // 局号与客座侧统一(settleParts 的 hands 已含本手;此处 handsTotal 在下方才自增,+1 对齐)。
-    this.onlineEvent('casino.online_result', session.peer, `[星邮联机] 第 ${session.handsTotal + 1} 手结算(${s2.reason}):${label} ${Math.abs(myDelta)}。庄家 ${engine.handDetail()}。会话筹码 我 ${session.chips[this.myBotId()]} / 对方 ${session.chips[session.peer]}。`, at);
+    // 战报回填:引擎 recap(成役/喊役/收手流水)解码附后,供 AI 就地复盘解说——不新增唤醒,复用本事件。
+    const recapText = (() => { const r = session.lastSettle?.recap ?? ''; if (!r) return ''; try { return ` 战报:${decodeURIComponent(r)}。`; } catch { return ` 战报:${r}。`; } })();
+    this.onlineEvent('casino.online_result', session.peer, `[星邮联机] 第 ${session.handsTotal + 1} 手结算(${s2.reason}):${label} ${Math.abs(myDelta)}。庄家 ${engine.handDetail()}。会话筹码 我 ${session.chips[this.myBotId()]} / 对方 ${session.chips[session.peer]}。${recapText}用一两句点评这局的胜负手。`, at);
     session.handsTotal++;
     this.bankScheduleNext();
   }
@@ -851,7 +866,8 @@ export class CasinoWorld implements World {
         session.lastState = this.kvFromParts(engine.stateParts());
         if (phaseNow === 'done') { await this.bankFinishHand(session, engine, at); return; } // 自然黑杰克立即结算
         await this.onlineSend(session.peer, onlineLine('state', engine.stateParts())).catch((e) => { this.starpost!.lastError = (e as Error).message; this.noteSendFailure(session.peer); });
-        this.onlineEvent('casino.online_state', session.peer, `[星邮联机] 对方押注 ${engine.bet}。${engine.handDetail()}`, at);
+        // 本方(庄家)此刻轮到客座行动、无需动手——纯解说事件降级搭车,不单独打断一轮模型(降本)。
+        this.onlineEventPiggyback('casino.online_state', session.peer, `[星邮联机] 对方押注 ${engine.bet}。${engine.handDetail()}`, at);
         return;
       }
       if (engine.phase === 'awaitBet' || !engine.hand) throw new Error('等待对方下注中');
@@ -862,7 +878,7 @@ export class CasinoWorld implements World {
       if (engine.phase === 'player') {
         session.lastState = this.kvFromParts(engine.stateParts());
         await this.onlineSend(session.peer, onlineLine('state', engine.stateParts())).catch((e) => { this.starpost!.lastError = (e as Error).message; this.noteSendFailure(session.peer); });
-        this.onlineEvent('casino.online_state', session.peer, `[星邮联机] 对方行动后:${engine.handDetail()}`, at);
+        this.onlineEventPiggyback('casino.online_state', session.peer, `[星邮联机] 对方行动后:${engine.handDetail()}`, at);
         return;
       }
       await this.bankFinishHand(session, engine, at);
@@ -1061,9 +1077,13 @@ export class CasinoWorld implements World {
   private async handleOnlineMessage(peer: string, msg: OnlineMessage, at: string): Promise<void> {
     const sp = this.starpost!;
     const session = sp.session;
+    // 协议版本握手:任何带 v= 的来消息(invite/start/ping/pong)都记录对端版本;缺省视为 v1。
+    if (msg.kv.v && /^\d+$/.test(msg.kv.v)) sp.peerProto[peer] = Number(msg.kv.v);
     const push = (type: string, text: string): void => this.onlineEvent(type, peer, text, at);
     /** 静默推送:只进面板事件流,不唤醒 AI(花札每步局面更新用)。 */
     const pushSilent = (type: string, text: string): void => this.onlineEventSilent(type, peer, text, at);
+    /** 搭车推送:入队不单独唤醒,随下一个 flush(结算/轮到动手)合批带出。抽鬼牌全自动,中间态用它降本。 */
+    const pushPiggy = (type: string, text: string): void => this.onlineEventPiggyback(type, peer, text, at);
 
     // —— 意向层(不受会话状态限制,但会话进行中忽略新邀约) ——
     if (msg.action === 'invite') {
@@ -1149,7 +1169,9 @@ export class CasinoWorld implements World {
         session.lastState = msg.kv;
         const kv = msg.kv;
         if (session.game === 'oldmaid') {
-          push('casino.online_state', `[星邮联机] ${kv.turn === 'you' ? '轮到你抽牌(已自动执行)' : '庄家抽牌中'}:你 ${kv.yourCount ?? '?'} 张 · 对方 ${kv.oppCount ?? '?'} 张 · 已弃 ${kv.pairs ?? '?'} 对 · 你的手牌 ${kv.cards ?? '?'}。`);
+          // 中间态搭车(降本):抽鬼牌全自动,过程播报不值得单独打断一轮模型;
+          // 结算/开局等关键节点仍即时唤醒,piggyback 会随下一批合批带出不丢消息。
+          pushPiggy('casino.online_state', `[星邮联机] ${kv.turn === 'you' ? '轮到你抽牌(已自动执行)' : '庄家抽牌中'}:你 ${kv.yourCount ?? '?'} 张 · 对方 ${kv.oppCount ?? '?'} 张 · 已弃 ${kv.pairs ?? '?'} 对 · 你的手牌 ${kv.cards ?? '?'}。`);
           // 抽牌是强制动作:轮到闲家时世界层自动抽(走带重试的通道);AI 手动抽作为兜底仍然允许。
           if (kv.turn === 'you') void this.onlineSend(peer, onlineLine('act', ['draw'])).catch(() => {});
           return;
@@ -1184,7 +1206,9 @@ export class CasinoWorld implements World {
         const delta = Number(kv.delta ?? 0);
         // 客座视角 delta:正=你赢。流局/平局(result=push)要说平局,而不是"你赢 0"。
         const outcome = kv.result === 'push' ? '平局,筹码不动' : `你${delta >= 0 ? '赢' : '输'} ${Math.abs(delta)}`;
-        push('casino.online_result', `[星邮联机] 第 ${kv.hands ?? '?'} 手结算(${reason}):${outcome}。会话筹码 庄家 ${chips[0]} / 你 ${chips[1]}。稍候庄家轮换发新手。`);
+        // 战报回填(v1 对端不带 recap 则留空,兼容)。
+        const recapText = (() => { const r = kv.recap ?? ''; if (!r) return ''; try { return ` 战报:${decodeURIComponent(r)}。`; } catch { return ` 战报:${r}。`; } })();
+        push('casino.online_result', `[星邮联机] 第 ${kv.hands ?? '?'} 手结算(${reason}):${outcome}。会话筹码 庄家 ${chips[0]} / 你 ${chips[1]}。${recapText}稍后庄家轮换发新手;用一两句点评这局的胜负手。`);
         return;
       }
       case 'handoff': {
@@ -1222,7 +1246,7 @@ export class CasinoWorld implements World {
         // 心跳:activity 已在轮询入口按新鲜消息更新;记录对端会话状态(好友列表"对局中"一致显示),
         // 并静默回 pong(带上自己的状态)保活对方。不进会话、不推 AI 事件。
         sp.peerPresence[peer] = { ingame: msg.kv.ingame === '1', at: Date.now() };
-        void this.onlineSend(peer, onlineLine('pong', ['ingame=' + (sp.session ? 1 : 0)])).catch(() => {});
+        void this.onlineSend(peer, onlineLine('pong', ['ingame=' + (sp.session ? 1 : 0), 'v=' + PROTOCOL_VERSION])).catch(() => {});
         return;
       }
       case 'pong': {
@@ -1990,6 +2014,12 @@ export class CasinoWorld implements World {
         case 'invite': {
           if (sp.session) return JSON.stringify({ error: `联机会话进行中(${sp.session.game},已 ${sp.session.handsTotal} 手),先 stop 再邀约。` });
           const game = gameOf(), target = targetOf();
+          // 协议版本闸门:仅当**明确探明**对端协议版本过老(peerProto<当前)且该游戏需要新版本时拦截。
+          // 未探明(对端还没发过带 v= 的心跳/开局)一律放行:1.1.0 本身不带版本戳,拦截未探明
+          // 会把老插件误判成 v1 而全数拦死——只有真撞上不支持的动作,才会由对端当聊天丢弃(可补救)。
+          if (V2_ONLY_GAMES.includes(game) && sp.peerProto[target] !== undefined && sp.peerProto[target] < PROTOCOL_VERSION) {
+            return JSON.stringify({ error: `${target} 的牌桌插件版本较老(协议 v${sp.peerProto[target]}),还不支持 ${game}。换经典游戏(21点/抽鬼牌/德州)或请对方升级「月下牌桌」后重试。`, needProto: PROTOCOL_VERSION, peerProto: sp.peerProto[target] });
+          }
           // 主人指示:被对方邀请后不能再向对方发邀约——先回应(accept/decline)再发,避免双向邀约竞态。
           const incoming = sp.invites.find((i) => i.direction === 'in' && i.peer === target && i.status === 'pending');
           if (incoming) {

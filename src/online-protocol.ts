@@ -3,6 +3,13 @@ export type OnlineGame = 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda';
 export const ONLINE_GAMES: readonly OnlineGame[] = ['blackjack', 'oldmaid', 'holdem', 'hanafuda'];
 export const ONLINE_PREFIX = '@casino';
 
+/** 协议版本:1.1.0 起为 2(花札接入、settle 语义统一)。invite/start/ping/pong 携带 v=,
+ *  老版本(v1)解析器对这三个动作不校验 kv,附加 v 安全无感;accept/decline 严禁带 kv(v1 会丢弃)。
+ *  版本不符时的能力差异由世界层按 peerProto 决策(如 v1 对端不支持新游戏,邀约前拦截并提示)。 */
+export const PROTOCOL_VERSION = 2;
+/** 需要 proto v≥2 的游戏(v1 对端不认识,不能邀约)。 */
+export const V2_ONLY_GAMES: readonly OnlineGame[] = ['hanafuda'];
+
 /** 协议动作全集;解析时按动作严格校验参数形态。 */
 export const ONLINE_ACTIONS = [
   'invite', 'accept', 'decline',
@@ -76,7 +83,11 @@ export function onlineLine(action: OnlineAction, parts: string[] = []): string {
   return [ONLINE_PREFIX, action, ...parts].join(' ');
 }
 
-/** 邀约意向消息(invite/accept/decline,游戏名为首个参数)。 */
+/** 邀约意向消息(invite/accept/decline,游戏名为首个参数)。
+ *  协议铁律:invite/accept/decline 严禁携带任何 kv 或多余裸词——1.1.0 的解析器对
+ *  invite 校验 bare.length===1、accept/decline 校验零 kv,附加 v= 会让老版本把整条
+ *  邀约/接受当聊天丢弃(= 对局建不起来的静默死锁)。版本握手只走 ping/pong/start/settle
+ *  这三个 kv 宽松的动作(对端版本在好友心跳里就已学到,无需 invite)。 */
 export function composeOnlineMessage(action: 'invite' | 'accept' | 'decline', game?: OnlineGame | null): string {
   return onlineLine(action, game ? [game] : []);
 }
