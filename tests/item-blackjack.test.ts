@@ -160,7 +160,7 @@ describe('21点道具版 · 信息与道具效果', () => {
     ibCommitItems(s, 'player', [{ item: 'glue' }], () => 0.5);
     expect(s.phase).toBe('glue');
     expect(s.glueChoice.player).toHaveLength(2);
-    ibPickGlue(s, 'player', 0);
+    ibPickGlue(s, 'player', 0, () => 0.5);
     expect(s.glueChoice.player).toHaveLength(0);
   });
 
@@ -209,5 +209,47 @@ describe('21点道具版 · 道具表', () => {
     expect(ITEM_DEFS.filter((d) => d.price === 20)).toHaveLength(3);
     expect(ITEM_DEFS.filter((d) => d.price === 40)).toHaveLength(4);
     expect(ITEM_DEFS.filter((d) => d.price === 80)).toHaveLength(3);
+  });
+});
+
+describe('21点道具版 · 复检回归', () => {
+  it('胶水选完后推进到加注/结算(不再卡死)', () => {
+    const s = fresh();
+    s.banker = 'ai';
+    s.ai.cards = [C(10), C(7)];
+    s.player.cards = [C(8), { ...C(6), hidden: true }, C(2)];
+    s.player.items = ['glue'];
+    s.drewBy = { ai: false, player: true };
+    s.lastDecisions = { ai: 'stand', player: 'draw' };
+    s.phase = 'item';
+    ibCommitItems(s, 'ai', [], () => 0.5);
+    ibCommitItems(s, 'player', [{ item: 'glue' }], () => 0.5);
+    expect(s.phase).toBe('glue');
+    ibPickGlue(s, 'player', 0, () => 0.5);
+    // 双方胶水都已结算 → 不停在 glue
+    expect(s.phase).not.toBe('glue');
+    expect(['raise', 'over']).toContain(s.phase);
+  });
+
+  it('商店:一方跳过不关店,双方跳过才进 decide', () => {
+    const s = fresh();
+    s.phase = 'shop';
+    s.offers = [{ item: 'fog', price: 20 }, { item: 'candle', price: 20 }, { item: 'scratch', price: 20 }];
+    ibSkipShop(s, 'ai');
+    expect(s.phase).toBe('shop'); // 玩家还没决定,店还开着
+    expect(s.offers).toHaveLength(3);
+    ibSkipShop(s, 'player');
+    expect(s.phase).toBe('decide');
+    expect(s.offers).toHaveLength(0);
+  });
+
+  it('商店:一方买走后售空,另一方无需再跳', () => {
+    const s = fresh();
+    s.phase = 'shop';
+    s.ai.items = [];
+    s.player.items = [];
+    s.offers = [{ item: 'fog', price: 20 }];
+    expect(ibBuy(s, 'ai', ['fog'])).toBeNull();
+    expect(s.phase).toBe('decide'); // 售空自动关店
   });
 });

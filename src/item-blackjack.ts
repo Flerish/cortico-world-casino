@@ -102,6 +102,8 @@ export interface ItemBlackjackState {
   player: IBSeat;
   /** 在售三张(第 2 局起)。 */
   offers: IBOffer[];
+  /** 商店阶段各方是否已完成购买/跳过(双方完成或售空才进 decide)。 */
+  shopDone: Record<Side, boolean>;
   /** 胶水候选牌(按 side;本周期抽的最后一张将被替换)。 */
   glueChoice: Record<Side, IBCard[]>;
   gluePicked: Record<Side, boolean>;
@@ -199,6 +201,7 @@ export function ibNewState(startChips: number, rng: () => number, now = new Date
     ai: newSeat(startChips),
     player: newSeat(startChips),
     offers: [],
+    shopDone: { ai: false, player: false },
     glueChoice: { ai: [], player: [] },
     gluePicked: { ai: false, player: false },
     raise: { raiser: null, amount: 0, bankerPassed: false, allIn: false, forcedBy: null, exemptSide: null },
@@ -287,6 +290,7 @@ export function ibNextRound(state: ItemBlackjackState, rng: () => number, now = 
     [pool[i], pool[j]] = [pool[j]!, pool[i]!];
   }
   state.offers = pool.slice(0, 3).map((item) => ({ item, price: itemDef(item).price }));
+  state.shopDone = { ai: false, player: false };
   state.phase = 'shop';
   return state;
 }
@@ -310,10 +314,11 @@ export function ibBuy(state: ItemBlackjackState, side: Side, ids: ItemId[]): str
   if (after > 3) return `最多持有 3 件道具(现有 ${state[side].items.length},再买 ${ids.length} 件会超)。先弃掉一件。`;
   state[side].chips -= price;
   state[side].items.push(...ids);
+  state.shopDone[side] = true;
   // 买完即移除在售(双方共享三张,先买先得)。
   state.offers = state.offers.filter((o) => !ids.includes(o.item));
   logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}花 ${price} 筹码买了 ${ids.map((id) => itemDef(id).name).join('、')}。`);
-  if (!state.offers.length) state.phase = 'decide';
+  if (!state.offers.length || (state.shopDone.ai && state.shopDone.player)) state.phase = 'decide';
   return null;
 }
 
@@ -326,10 +331,13 @@ export function ibDiscard(state: ItemBlackjackState, side: Side, index: number):
 }
 
 /** 跳过购买(可买 0–3 件,也可不买)。 */
-export function ibSkipShop(state: ItemBlackjackState): string | null {
+export function ibSkipShop(state: ItemBlackjackState, side: Side): string | null {
   if (state.phase !== 'shop') return '现在不是购买道具的阶段。';
-  state.offers = [];
-  state.phase = 'decide';
+  (state.shopDone ??= { ai: false, player: false })[side] = true;
+  if (state.shopDone.ai && state.shopDone.player) {
+    state.offers = [];
+    state.phase = 'decide';
+  }
   return null;
 }
 
@@ -411,9 +419,8 @@ export function ibCommitItems(state: ItemBlackjackState, side: Side, uses: ItemU
   }
 
   if (glueUsed) {
+    // 胶水选择是决策点:双方都走各自通道(AI 走 itemb.turn 事件 + casino_itemb 工具,兜底代打选大点)。
     state.phase = 'glue';
-    // AI 的胶水自动选点数大的那张(玩家走工具/面板)。
-    if (state.glueChoice.ai.length && !state.gluePicked.ai) autoPickGlue(state, 'ai');
     return null;
   }
   advanceToReveal(state, rng, now);
@@ -511,8 +518,8 @@ function applyItem(state: ItemBlackjackState, side: Side, u: ItemUse, rng: () =>
   }
 }
 
-/** 胶水二选一。 */
-export function ibPickGlue(state: ItemBlackjackState, side: Side, index: number): string | null {
+/** 胶水二选一;所有候选都选完后推进到揭示+判定(修卡死:此前无人推进)。 */
+export function ibPickGlue(state: ItemBlackjackState, side: Side, index: number, rng: () => number, now = new Date().toISOString()): string | null {
   if (state.phase !== 'glue') return '现在不是胶水选择阶段。';
   const choices = state.glueChoice[side];
   if (!choices.length) return '你没有待选的胶水牌。';
@@ -523,17 +530,18 @@ export function ibPickGlue(state: ItemBlackjackState, side: Side, index: number)
   state.gluePicked[side] = true;
   state.glueChoice[side] = [];
   logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}用胶水重抽后选定了一张牌。`);
+  if (!state.glueChoice.ai.length && !state.glueChoice.player.length) advanceToReveal(state, rng, now);
   return null;
 }
 
-function autoPickGlue(state: ItemBlackjackState, side: Side): void {
+export function autoPickGlue(state: ItemBlackjackState, side: Side, rng: () => number, now = new Date().toISOString()): void {
   const choices = state.glueChoice[side];
   if (!choices.length) return;
   let best = 0;
   for (let i = 1; i < choices.length; i++) {
     if (ibCardPoints(choices[i]!) > ibCardPoints(choices[best]!)) best = i;
   }
-  const err = ibPickGlue(state, side, best);
+  const err = ibPickGlue(state, side, best, rng, now);
   if (err) throw new Error(err);
 }
 
@@ -729,7 +737,7 @@ export function ibView(state: ItemBlackjackState, viewer: Side | null): IBView {
       : { text: formatCard(c) + (c.value !== undefined ? `(${c.value})` : ''), total: ibCardPoints(c) };
   });
   const waitingFor = !viewer ? null
-    : state.phase === 'shop' ? 'shop'
+    : state.phase === 'shop' ? (!(state.shopDone ?? { ai: true, player: true })[viewer] && state.offers.length ? 'shop' : null)
       : state.phase === 'decide' ? (!state[viewer].commitDecision ? 'decide' : null)
         : state.phase === 'item' ? (!state[viewer].commitItems ? 'item' : null)
           : state.phase === 'glue' ? (!state.gluePicked[viewer] && state.glueChoice[viewer].length ? 'glue' : null)

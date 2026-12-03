@@ -51,7 +51,7 @@ import { hanafudaCardName } from './webui/hanafuda-cards.ts';
 import { loadMatches, MATCHES_LIMIT, saveMatches, type MatchRecord } from './matches.ts';
 import {
   ibNewState, ibNextRound, ibBuy, ibDiscard, ibSkipShop, ibCommitDecision, ibCommitItems,
-  ibPickGlue, ibRaise, ibCall, ibView, ibRaiseCap, ibHandValue, itemDef,
+  ibPickGlue, ibRaise, ibCall, ibView, ibRaiseCap, ibHandValue, itemDef, autoPickGlue,
   ITEM_DEFS, type ItemBlackjackState, type ItemId, type Side as IBSide, type Decision as IBDecision, type ItemUse,
 } from './item-blackjack.ts';
 import {
@@ -458,6 +458,7 @@ export class CasinoWorld implements World {
 
   async stop(): Promise<void> {
     if (this.state) this.save();
+    if (this.itembFallbackTimer) { clearTimeout(this.itembFallbackTimer); this.itembFallbackTimer = null; }
     if (this.starpost?.timer) clearInterval(this.starpost.timer);
     if (this.starpost?.presenceTimer) clearInterval(this.starpost.presenceTimer);
     this.starpost = null;
@@ -902,6 +903,10 @@ export class CasinoWorld implements World {
   }
   /** 本次挂载内已提醒过规则书位置的游戏(开局/首个回合事件各提示一次,防每回合刷屏)。 */
   private readonly rulesReminded = new Set<string>();
+  /** 道具版:已通知过的 AI 回合指纹(phase|round|log 长度|等待项),防同一局面重复唤醒。 */
+  private itembNotifiedFp = '';
+  /** 道具版:AI 回合 30 秒兜底代打定时器(模型不动作时防对局死等)。 */
+  private itembFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   /** 首次玩某非主打游戏时拼在回合通知尾部的取规则提示;之后返回空串。 */
   private rulesNudge(game: string): string {
     if (game === 'blackjack' || this.rulesReminded.has(game)) return '';
@@ -1387,8 +1392,8 @@ export class CasinoWorld implements World {
       }
     }
     if (state.game === 'itemb' && state.itemBlackjack) {
-      // 道具版没有异步中段:停在哪一步就按那一步叫 AI(若 AI 还没提交)。
-      await this.itembAutoPlay();
+      // 道具版没有异步中段:停在 AI 未提交的步骤就发回合通知(带兜底代打)。
+      this.notifyItembTurn();
     }
 
     if (state.game === 'hanafuda' && state.hanafuda) {
@@ -1481,7 +1486,8 @@ export class CasinoWorld implements World {
       mt.itembStatusCards(myCards, oppCards),
       mt.itembStatusItems(myItems, view.oppItemCount),
     ];
-    if (view.offers.length) lines.push('在售:' + view.offers.map((o) => itemDef(o.item).name + '(' + o.price + ')').join('、'));
+    if (view.offers.length && view.waitingFor === 'shop') lines.push('在售:' + view.offers.map((o) => itemDef(o.item).name + '(' + o.price + ')').join('、'));
+    if (view.glueChoices) lines.push('胶水重抽二选一:' + view.glueChoices.map((c, i) => `${i} = ${formatCard(c)}${c.value !== undefined ? `(改造点数 ${c.value})` : ''}`).join(' / ') + ';用 casino_itemb 的 glue(带 index)选定。');
     if (view.privateReceipts.length) lines.push(...view.privateReceipts);
     lines.push(view.waitingFor ? mt.itembStatusTurn : mt.itembStatusWait);
     return lines.join('\n');
@@ -1498,11 +1504,12 @@ export class CasinoWorld implements World {
     if (action === 'status') return this.itembStatusText(ib);
     const rng = this.opts.rng ?? Math.random;
     const now = new Date().toISOString();
+    const before = ib.lastResult;
     let err: string | null = null;
     switch (action) {
       case 'shop': {
         const ids = Array.isArray(args.ids) ? (args.ids as string[]).filter((x): x is ItemId => ITEM_DEFS.some((d) => d.id === x)) : [];
-        err = ids.length ? ibBuy(ib, 'ai', ids) : ibSkipShop(ib);
+        err = ids.length ? ibBuy(ib, 'ai', ids) : ibSkipShop(ib, 'ai');
         if (!err) err = mt.itembBuyOk(ids.map((id) => itemDef(id).name).join('、') || '不买', ids.reduce((a, id) => a + itemDef(id).price, 0));
         break;
       }
@@ -1519,7 +1526,7 @@ export class CasinoWorld implements World {
         if (!err) err = mt.itembCommitOk('道具');
         break;
       case 'glue':
-        err = ibPickGlue(ib, 'ai', Math.floor(Number(args.index ?? -1)));
+        err = ibPickGlue(ib, 'ai', Math.floor(Number(args.index ?? -1)), rng, now);
         break;
       case 'raise':
         err = ibRaise(ib, 'ai', (args.amount === undefined || args.amount === null) ? null : Math.floor(Number(args.amount)), rng, now);
@@ -1533,8 +1540,11 @@ export class CasinoWorld implements World {
     }
     this.save();
     this.broadcast();
-    await this.itembAutoPlay();
     if (err) return err;
+    if (ib.lastResult && ib.lastResult !== before) await this.itembAfterSettle(ib.lastResult);
+    this.itembNotifiedFp = '';
+    if (this.itembFallbackTimer) { clearTimeout(this.itembFallbackTimer); this.itembFallbackTimer = null; }
+    this.notifyItembTurn();
     return this.itembStatusText(ib);
   }
 
@@ -1557,65 +1567,92 @@ export class CasinoWorld implements World {
     void this.host?.pushEvent({ type: 'itemb.result', text, origin: 'internal', trigger: 'debounce' } as any);
   }
 
-  /** AI 自动决策:只要轮到 AI 提交,就按简单启发式走完(玩家侧由面板/工具驱动)。 */
-  private async itembAutoPlay(): Promise<void> {
+  /** 道具版:轮到 AI 提交时发 itemb.turn 唤醒模型(同其他四游戏的事件驱动模式);
+   *  指纹去重防同一局面重复唤醒;force=true 供面板「催一下」强制重发。 */
+  private notifyItembTurn(force = false): void {
+    const ib = this.state?.itemBlackjack;
+    if (!ib || this.state?.game !== 'itemb' || !this.host) return;
+    const view = ibView(ib, 'ai');
+    if (!view.waitingFor) return;
+    const fp = `${ib.phase}|${ib.round}|${ib.publicLog.length}|${view.waitingFor}`;
+    if (!force && fp === this.itembNotifiedFp) return;
+    this.itembNotifiedFp = fp;
+    const actionText = view.waitingFor === 'shop' ? '道具购买(shop,可买 1-3 件或不买)'
+      : view.waitingFor === 'decide' ? '决策(decide:draw 抽牌 / stand 停牌 / fold 放弃)'
+        : view.waitingFor === 'item' ? '使用道具(use,密封提交 0-2 件)'
+          : view.waitingFor === 'glue' ? '胶水二选一(glue)'
+            : view.waitingFor === 'raise' ? '加注(raise 带金额,或放弃不加)'
+              : '跟注(call 跟 / 不跟)';
+    void this.host.pushEvent({ type: 'itemb.turn', text: this.mt().itembTurnNotify(actionText) + this.rulesNudge('itemb'), origin: 'internal', trigger: 'flush' } as any);
+    this.scheduleItembFallback();
+  }
+
+  /** 道具版兜底:30 秒内模型没动作就按启发式代打(防对局死等;同花札 autoActTimer 模式)。 */
+  private scheduleItembFallback(): void {
+    if (this.itembFallbackTimer) clearTimeout(this.itembFallbackTimer);
+    this.itembFallbackTimer = setTimeout(() => {
+      this.itembFallbackTimer = null;
+      const ib = this.state?.itemBlackjack;
+      if (!ib || this.state?.game !== 'itemb' || !this.host) return;
+      const view = ibView(ib, 'ai');
+      if (view.waitingFor) void this.itembFallbackPlay();
+    }, 30000);
+  }
+
+  /** 兜底代打:把当前这一步按启发式走掉(不做整局循环——每步之后如仍轮到 AI 会再通知)。 */
+  private async itembFallbackPlay(): Promise<void> {
     const ib = this.state?.itemBlackjack;
     if (!ib || this.state?.game !== 'itemb') return;
     const rng = this.opts.rng ?? Math.random;
     const now = new Date().toISOString();
-    let guard = 0;
-    while (guard++ < 40) {
-      const view = ibView(ib, 'ai');
-      if (!view.waitingFor) return;
-      switch (view.waitingFor) {
-        case 'shop': {
-          // 买得起就买最贵的一件;买不起就跳过。
-          const affordable = view.offers.filter((o) => o.price <= ib.ai.chips && ib.ai.items.length < 3);
-          const pick = affordable.sort((a, b) => b.price - a.price)[0];
-          ibBuy(ib, 'ai', pick ? [pick.item] : []);
-          if (!pick) ibSkipShop(ib);
-          break;
-        }
-        case 'decide': {
-          // 简单策略:点数 <17 抽牌,否则停;绝不弃牌(除非筹码极低且面对大注)。
-          const total = ibHandValue(ib.ai.cards).total;
-          const choice = total < 17 ? 'draw' : 'stand';
-          const before = ib.lastResult;
-          ibCommitDecision(ib, 'ai', choice, rng, now);
-          if (ib.lastResult !== before) await this.itembAfterSettle(ib.lastResult);
-          break;
-        }
-        case 'item': {
-          // 有刮刮乐/大乐透就用(白拿筹码),有迷雾且本次抽牌就盖,其余留着。
-          const wants = ib.ai.items.filter((id) => id === 'scratch' || id === 'lottery' || (id === 'fog' && ib.drewBy.ai));
-          const uses = wants.slice(0, 2).map((item) => ({ item, cardIndex: 0, ownIndex: 0, targetIndex: 1 }));
-          ibCommitItems(ib, 'ai', uses, rng, now);
-          break;
-        }
-        case 'glue':
-          // 引擎已对 AI 自动选过;若还停在 glue,选点数大的一张。
-          ibPickGlue(ib, 'ai', 0);
-          break;
-        case 'raise': {
-          // 底注的 1 倍加注;筹码不足 10 则放弃。
-          const cap = ibRaiseCap(ib, 'ai');
-          if (cap >= 10) ibRaise(ib, 'ai', Math.min(cap, ib.baseBet), rng, now);
-          else ibRaise(ib, 'ai', null, rng, now);
-          break;
-        }
-        case 'call': {
-          // 点数 ≤18 跟注,否则不跟(筹码够就稳跟)。
-          const total = ibHandValue(ib.ai.cards).total;
-          const before = ib.lastResult;
-          ibCall(ib, 'ai', total <= 18 || ib.ai.chips <= ib.raise.amount, rng, now);
-          if (ib.lastResult !== before) await this.itembAfterSettle(ib.lastResult);
-          break;
-        }
-        default: return;
+    const view = ibView(ib, 'ai');
+    if (!view.waitingFor) return;
+    const before = ib.lastResult; // 兜底任一步都可能触发结算(爆牌/不跟注/双停),统一检测
+    switch (view.waitingFor) {
+      case 'shop': {
+        const affordable = view.offers.filter((o) => o.price <= ib.ai.chips && ib.ai.items.length < 3);
+        const pick = affordable.sort((a, b) => b.price - a.price)[0];
+        if (pick) ibBuy(ib, 'ai', [pick.item]);
+        else ibSkipShop(ib, 'ai');
+        break;
       }
-      this.save();
-      this.broadcast();
+      case 'decide': {
+        const total = ibHandValue(ib.ai.cards).total;
+        const before = ib.lastResult;
+        ibCommitDecision(ib, 'ai', total < 17 ? 'draw' : 'stand', rng, now);
+        if (ib.lastResult !== before) await this.itembAfterSettle(ib.lastResult);
+        break;
+      }
+      case 'item': {
+        const wants = ib.ai.items.filter((id) => id === 'scratch' || id === 'lottery' || (id === 'fog' && ib.drewBy.ai));
+        const uses = wants.slice(0, 2).map((item) => ({ item, cardIndex: 0, ownIndex: 0, targetIndex: 1 }));
+        ibCommitItems(ib, 'ai', uses, rng, now);
+        break;
+      }
+      case 'glue':
+        autoPickGlue(ib, 'ai', rng, now);
+        break;
+      case 'raise': {
+        const cap = ibRaiseCap(ib, 'ai');
+        if (cap >= 10) ibRaise(ib, 'ai', Math.min(cap, ib.baseBet), rng, now);
+        else ibRaise(ib, 'ai', null, rng, now);
+        break;
+      }
+      case 'call': {
+        const total = ibHandValue(ib.ai.cards).total;
+        const before = ib.lastResult;
+        ibCall(ib, 'ai', total <= 18 || ib.ai.chips <= ib.raise.amount, rng, now);
+        if (ib.lastResult !== before) await this.itembAfterSettle(ib.lastResult);
+        break;
+      }
+      default: return;
     }
+    this.save();
+    this.broadcast();
+    if (ib.lastResult && ib.lastResult !== before) await this.itembAfterSettle(ib.lastResult);
+    // 兜底走完这一步后若又轮到 AI(如加注方先行),再通知并重挂兜底。
+    this.itembNotifiedFp = '';
+    this.notifyItembTurn();
   }
 
   private toolTable(args: Record<string, unknown>): string {
@@ -3806,7 +3843,7 @@ export class CasinoWorld implements World {
         state.game = 'itemb';
         this.save();
         this.broadcast();
-        await this.itembAutoPlay();
+        this.notifyItembTurn();
         return this.snapshot();
       }
       this.startOldMaid();
@@ -3893,7 +3930,9 @@ export class CasinoWorld implements World {
         return this.snapshot();
       }
       if (state.game === 'itemb' && state.itemBlackjack) {
-        void this.itembAutoPlay();
+        const ibViewAi = ibView(state.itemBlackjack, 'ai');
+        if (!ibViewAi.waitingFor) throw new Error(mt.errAINotWaiting);
+        this.notifyItembTurn(true);
         return this.snapshot();
       }
       if (state.game === 'holdem' && state.holdem && !state.holdem.winner && state.holdem.toAct === 'ai' && state.holdem.phase !== 'runout' && state.holdem.phase !== 'idle') {
@@ -3916,10 +3955,11 @@ export class CasinoWorld implements World {
       const ib = state.itemBlackjack;
       const rng = this.opts.rng ?? Math.random;
       const now = new Date().toISOString();
+      const before = ib.lastResult;
       let err: string | null = null;
       if (action === 'ib-shop') {
         const ids = Array.isArray(arg.ids) ? (arg.ids as string[]).filter((x): x is ItemId => ITEM_DEFS.some((d) => d.id === x)) : [];
-        err = ids.length ? ibBuy(ib, 'player', ids) : ibSkipShop(ib);
+        err = ids.length ? ibBuy(ib, 'player', ids) : ibSkipShop(ib, 'player');
       } else if (action === 'ib-discard') {
         err = ibDiscard(ib, 'player', Math.floor(Number(arg.index ?? -1)));
       } else if (action === 'ib-decide') {
@@ -3927,7 +3967,7 @@ export class CasinoWorld implements World {
       } else if (action === 'ib-use') {
         err = ibCommitItems(ib, 'player', Array.isArray(arg.uses) ? (arg.uses as ItemUse[]) : [], rng, now);
       } else if (action === 'ib-glue') {
-        err = ibPickGlue(ib, 'player', Math.floor(Number(arg.index ?? -1)));
+        err = ibPickGlue(ib, 'player', Math.floor(Number(arg.index ?? -1)), rng, now);
       } else if (action === 'ib-raise') {
         err = ibRaise(ib, 'player', (arg.amount === undefined || arg.amount === null) ? null : Math.floor(Number(arg.amount)), rng, now);
       } else if (action === 'ib-call') {
@@ -3936,11 +3976,10 @@ export class CasinoWorld implements World {
         err = ibNextRound(ib, rng, now) ? null : '现在不能进入下一局。';
       }
       if (err) throw new Error(err);
-      const before = ib.lastResult;
       this.save();
       this.broadcast();
-      await this.itembAutoPlay();
       if (ib.lastResult && ib.lastResult !== before) await this.itembAfterSettle(ib.lastResult);
+      this.notifyItembTurn();
       return this.snapshot();
     }
     if (action === 'deal') {

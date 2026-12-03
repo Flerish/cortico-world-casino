@@ -32,6 +32,7 @@ export const CASINO: WorldDefinition<CasinoConfigSection> = {
       { type: 'holdem.result', description: { zh: '一手德州扑克结算:底池归属、成牌与筹码变化。', en: 'A Hold\'em hand settled: pot winner, made hands and the chip transfer.' } },
       { type: 'hanafuda.turn', description: { zh: '花札里轮到 AI:打手牌、选场牌,或成役后决定こいこい/收手。', en: 'The AI turn in Hanafuda: play a card, pick a field card, or choose koikoi/stop after forming a yaku.' } },
       { type: 'hanafuda.action', description: { zh: '花札一局开始(局数与先手)或{{owner}}的打牌动作。', en: 'A Hanafuda round starts (round and first mover) or the owner plays a card.' } },
+      { type: 'itemb.turn', description: { zh: '轮到你在 21点道具版提交(道具购买/决策抽停弃/使用道具/胶水选牌/加注/跟注):先用 casino_itemb 的 status 看桌面再提交。', en: 'Your Item Blackjack turn (shop/decide/use/glue/raise/call): read the table with casino_itemb status, then submit.' } },
       { type: 'itemb.result', description: { zh: '21点道具版一局结算:赢家、原因、注金池与筹码变化;整场结束时给总胜负。', en: 'An Item Blackjack hand settled: winner, reason, pot and chip change; match verdict at the end.' } },
       { type: 'hanafuda.result', description: { zh: '一局花札结算:役分、こいこい翻倍与筹码变化;打满全场时给总胜负。', en: 'A Hanafuda round settled: points, koikoi doubling and chip transfer; match verdict when all rounds are done.' } },
       { type: 'casino.invite', description: { zh: '开启「AI 主动邀约」且空桌挂载时触发:邀请 AI 主动开口约主人玩一局。', en: 'Fires on an empty-table mount when AI invitations are enabled: prompts the AI to ask the owner for a game.' } },
