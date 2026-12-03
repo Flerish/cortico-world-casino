@@ -30,7 +30,12 @@
   魔术帽与放大镜统一"按位置索引"语义,迷雾隐藏随位置不随牌;archiveSession/resetmatch 补 itemb 清理链。
   新增 26 项优先级与交互引擎测试。
 - **验证**:引擎 12 项断言 + 优先级交互 26 项 + 端到端 10 项 + 整场模拟 16 种子 +
-  全量 137/137 测试通过,双重 typecheck 绿,前端重打包;design 记录与 JOURNAL 同步。联机留 1.3.x。
+  全量 138/138 测试通过,双重 typecheck 绿,前端重打包;design 记录与 JOURNAL 同步。联机留 1.3.x。
+- **发布(2026-12-03)**:GitHub `Flerish/cortico-world-casino` 已推至 `1e0857e`；
+  npm `latest=1.2.0`（包内容 49 文件 / 1.3 MB）。发布前经 GPT 架构重构审查：
+  拆出 panel-snapshot/panel-types/table-store/webui/rules 四文件、净减约 500 行，
+  快照字段 `history→itembHistory`、`lastResult→itembLastResult`（前端已同步）；
+  两实例依赖改指 `coo-world/` 新路径并重装。历史/草案文档归档至 `docs/归档/`。
 
 ## 1.1.6
 
