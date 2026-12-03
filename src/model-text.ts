@@ -281,7 +281,27 @@ const zh = {
   rulesHoldem: (maxBet: number, bigBlind: number) => `点「德州扑克」开局:两人单挑,各发 2 张底牌(只有你自己看得见),5 张公共牌逐街翻开,各组合出最强 5 张定胜负。每一手由{{owner}}点「发下一手」开始:庄位自动押小盲、对方押大盲,庄位每手轮换(第一手在{{owner}}那边);翻牌前庄位先行动,翻牌、转牌、河牌反过来——非庄位先行动,庄位永远后手。动作用 holdem_act:fold 弃牌、check 过牌、call 跟注、bet 下注、raise 加注(bet/raise 必须带 amount:bet 是下注额,raise 是本街投入到的总额)。这是限注桌:单街投入封顶 ${maxBet},最小加注 = 现注 + 加注增量,大盲 ${bigBlind};本街注额到封顶后不能再常规加注,只能跟注、弃牌,或不足额全押(筹码不够最小加注时,全押到全部余额仍算合法加注)。一方全押后直接发完公共牌摊牌;比牌从高牌到同花顺,A 还能当 A-2-3-4-5 的轮子用;弃牌局不亮弃牌方的底牌,平局平分底池。轮到你时收到 holdem.turn 事件:先用 casino_table 看自己的底牌、公共牌、要跟多少,再决定。单挑德州要打宽打凶——大多数手牌都该跟或加,白扔盲注最亏;但位置和对手的反应也要读。{{owner}}的每个动作都会以 holdem.action 送到你面前:他加注吓人还是真有货,看几手就知道了。每收到一条 holdem.result 必须先回应这一手(一两句:怎么打的、什么心情),赢讲输也讲,别上头。牌桌上的输赢留在牌桌上。`,
   rulesHanafuda: '点「花札」开局:整副 48 张(12 个月 × 4 张)洗匀,你 8 张手牌、场中 8 张明牌、山札 32 张;面板上月牌直接画着花札图样,月份就是"花色"——**配对只看月份,不看图案**。轮到你时用 `casino_table` 看你的手牌与场牌,再用 `hanafuda_act` 的 play(带 index)打一张:与场牌同月即收走(场同月两张时要你 pick 选收哪张,三张成摞一次全收),随后引擎替你翻山札同样配对。收取让役分增加时你会收到决策通知:`koikoi` 继续搏更高役(被对方反超收手则对方翻倍),或 `stop` 收手把役分换成筹码。役:五光 15 / 雨四光 8 / 四光 8 / 三光 6;猪鹿蝶(7♥10♥6♥)、赤短(A♦2♦3♦)、青短(6♦9♦10♦)各 5 并随收集加文;花见酒(3♠+9♥)/ 月见酒(8♠+9♥);短册 5 张 / 种 5 张 / 粕 10 张起各 1 文每多 1 张加 1;**菊上杯 9♥ 既算种也可当粕**。收手 7 文以上翻倍;默认 3 局比累计文,文差直接换算筹码,流局零分重来。你的手牌与收集区看得到,{{owner}}的手牌只有张数——用场牌与弃牌推理他手里还有什么。',
   errAgainOnlyFinished: '这一局还没打完,打完才能再来一局。',
-  errUnknownActionPanel: (action: string) => `未知动作 ${action}。`,
+  errUnknownActionPanel: (action: string) => `未知动作 ${action}.`,
+
+  // ── 21点道具版(itemb) ──
+  statusGameItemb: '【21点道具版】',
+  rulesItemb: `点「21点道具版」开局——这是比普通 21 点更凶的赌桌:每局开局抽签定庄闲(各一半),第 N 局双方各往注金池投 10×N 筹码(逐局递增),一方筹码清零整场结束。双方各发两张:一张明牌全场可见,一张暗牌只有自己能看(对局结束才揭开)。首局双方各免费得 1 件道具;第 2 局起,每局抽牌前桌面陈列 3 件道具,你可用 \`casino_itemb\` 的 buy 一次买 1–3 件(也可不买),手上最多同时持 3 件,超了用 discard 弃掉。道具全程公开陈列,但**用不用、用哪件完全保密**。每个决策周期:双方同时密封提交抽/停/弃(draw/stand/fold)——**有人弃牌,这一手直接判他输、注金池归对方、不开牌也不用道具**;没人弃则各自按选择抽牌(抽到的牌默认公开),接着进入道具阶段:双方各用 0–2 件道具(用 use,密封),收齐后按**庄家优先**判定,庄家道具若把闲家打成爆牌,闲家的道具照常消耗但无效。道具用完开牌(照明牌与新抽的牌,暗牌仍盖),然后进入加注环节:庄家先选加注(10 到 min(2×本局底注, 自己筹码))或放弃(pass),庄家放弃才轮到闲家;被加注方跟注(call,不够则全部押上 all-in、本周期不再加注)或不跟(foldToRaise,注金池归加注方)。每次开牌最多一轮加注。双方都停牌或有人爆牌→揭暗牌结算;**点数相同庄家判负**;双方同时爆牌则注金池滚存下一局。道具 10 件:20 档迷雾(本次抽的牌盖暗)、蜡烛(下局底注−10)、刮刮乐(随机 0–50);40 档打火机(一张牌+1,对 10 及以上无效)、威士忌(一张牌−1,对 10 以上无效、10 可减成 9)、大乐透(0–100)、放大镜(看对方一张暗牌,内容只有你知道、永不公开);80 档胶水(本次抽牌重抽两张选一)、魔术帽(按位置跟对方换一张牌,改造跟着牌走,换来的牌你能看见)、黄金筹码(本回合庄家必加≥100;你若坐庄则加注=100+你的加注量,你若为闲可无视本次跟注)。用 \`casino_itemb\` 的 rules 可随时取这份全文。`,
+  itembTurnNotify: (action: string) => `轮到你在 21 点道具版行动了(${action})。先用 casino_itemb 的 status 看桌面,再提交你的选择。`,
+  itembStatusHead: (round: number, banker: string, baseBet: number, pot: number) => `第 ${round} 局;庄家:${banker};本局底注 ${baseBet};注金池 ${pot}。`,
+  itembStatusChips: (ai: number, player: number) => `筹码:你 ${ai} — {{owner}} ${player}。`,
+  itembStatusCards: (mine: string, opp: string) => `你的牌:${mine};对方明牌:${opp}(暗牌进行中不亮)。`,
+  itembStatusItems: (mine: string, oppCount: number) => `你的道具:${mine};对方持有 ${oppCount} 件(公开陈列)。`,
+  itembStatusTurn: '轮到你:用 casino_itemb 提交。',
+  itembStatusWait: '等对方提交。',
+  itembBuyOk: (names: string, cost: number) => `买下 ${names},花了 ${cost} 筹码。`,
+  itembDiscardOk: (name: string) => `弃掉 ${name}。`,
+  itembCommitOk: (phase: string) => `${phase}已密封提交,等对方。`,
+  itembResult: (winner: string, reason: string, pot: number, ai: number, player: number) => `第 ${winner} 赢下 ${pot} 筹码(${reason})。筹码:你 ${ai} — {{owner}} ${player}。`,
+  itembCarry: (pot: number) => `双方同时爆牌,${pot} 筹码滚存下一局。`,
+  itembMatchOver: (winner: string) => `整场结束:${winner}。面板可再来一场。`,
+  itembErrPhase: (want: string) => `现在是${want}阶段,别的动作要等轮到。`,
+  itembErrNoItem: (name: string) => `你没有 ${name} 这件道具。`,
+  itembErrBadIndex: '道具或手牌索引不对。',
 };
 
 export type ModelText = typeof zh;
@@ -542,6 +562,26 @@ const en: ModelText = {
   rulesHanafuda: "Tap Hanafuda to start: the full 48-card deck (12 months × 4 cards) is shuffled — you hold 8, the field shows 8 face up, 32 stay in the deck. Cards are drawn as hanafuda motifs and **pairs match by month only**. On your turn read the table with casino_table, then use hanafuda_act play (with index) to play a hand card: a same-month field card is captured with it (two of a month asks you to pick one; three stack and go together), and the engine flips a deck card for you with the same rule. When a capture raises your point total you get the decision prompt: koikoi to keep going (if overtaken the opponent doubles) or stop to bank your points as chips. Yaku: five lights 15 / rain four 8 / four 8 / three 6; boar-deer-butterfly, red tan, blue tan at 5 with bonuses; flower-and-moon / moon-and-moon viewing; 5 tan / 5 seeds / 10 chaff at 1 each plus 1 per extra; **the chrysanthemum cup 9♥ counts as both seed and chaff**. Stopping at 7+ points doubles; default 3 rounds by total points, the gap converts straight to chips, draws replay. Your hand and collected piles are visible; {{owner}}'s hand is a count — reason from the field and discards.",
   errAgainOnlyFinished: 'This game is not finished yet; play it out before starting another.',
   errUnknownActionPanel: (action) => `Unknown action ${action}.`,
+
+  // ── Item Blackjack (itemb) ──
+  statusGameItemb: '[Item Blackjack]',
+  rulesItemb: `Tap "Item Blackjack" for a meaner table: each round coin-flips who is banker (50/50), and on round N both sides put 10×N chips into the pot (escalating); the match ends when a side hits zero. Two cards each: one face up for all, one face down only you can see (revealed when the hand ends). Round 1 gives both sides one free item; from round 2 on, three items are displayed before drawing — use \`casino_itemb\` buy to grab 1–3 at once (or pass), hold at most 3, discard extras. Items are public on the table, but **whether and which you use is secret**. Each decision cycle: both sides seal-submit draw/stand/fold — **a fold loses instantly, the pot goes to the other side, no reveal and no items**; otherwise each draws per choice (new cards are face up), then the item phase: use 0–2 items (use, sealed), and after both submit they resolve **banker first** — a banker item that busts the player leaves the player's items consumed but void. Then reveal (up-cards and new draws; the hole stays down), then betting: banker first raises (10 to min(2×base bet, own chips)) or passes, then the player if they passed; the raiser's target may call (short stack means all-in, betting locked this cycle) or foldToRaise (pot to the raiser). One raise round per reveal. Both stand or a bust → reveal holes and settle; **ties go to the player (banker loses)**; both bust → pot carries to the next round. Ten items: tier 20 fog (hide your drawn card), candle (−10 next-round base bet), scratch (random 0–50); tier 40 lighter (+1 to a card, void on 10+), whiskey (−1, void above 10 — 10 can drop to 9), lottery (0–100), magnifier (peek one opponent hole card — only you see it, never public); tier 80 glue (redraw two, keep one), hat (swap by position with an opponent card, modifiers follow the card, the swapped-in card becomes visible to its new owner), goldchip (banker must raise ≥100; as banker your raise is 100+your amount, as player you may ignore the call). Use \`casino_itemb\` rules any time for this text.`,
+  itembTurnNotify: (action) => `Your Item Blackjack turn (${action}). Read the table with casino_itemb status, then submit.`,
+  itembStatusHead: (round, banker, baseBet, pot) => `Round ${round}; banker: ${banker}; base bet ${baseBet}; pot ${pot}.`,
+  itembStatusChips: (ai, player) => `Chips: you ${ai} — {{owner}} ${player}.`,
+  itembStatusCards: (mine, opp) => `Your cards: ${mine}; opponent up-cards: ${opp} (hole hidden during play).`,
+  itembStatusItems: (mine, oppCount) => `Your items: ${mine}; opponent holds ${oppCount} (public on table).`,
+  itembStatusTurn: 'Your turn: submit with casino_itemb.',
+  itembStatusWait: 'Waiting for the opponent to submit.',
+  itembBuyOk: (names, cost) => `Bought ${names} for ${cost} chips.`,
+  itembDiscardOk: (name) => `Discarded ${name}.`,
+  itembCommitOk: (phase) => `${phase} sealed and submitted; waiting for the opponent.`,
+  itembResult: (winner, reason, pot, ai, player) => `${winner} wins ${pot} chips (${reason}). Chips: you ${ai} — {{owner}} ${player}.`,
+  itembCarry: (pot) => `Both bust; ${pot} chips carry to the next round.`,
+  itembMatchOver: (winner) => `Match over: ${winner}. Start again from the panel.`,
+  itembErrPhase: (want) => `Now in the ${want} phase; other moves must wait.`,
+  itembErrNoItem: (name) => `You do not have ${name}.`,
+  itembErrBadIndex: 'Bad item or card index.',
 };
 
 const tables = { zh, en } as { zh: ModelText; en: ModelText };

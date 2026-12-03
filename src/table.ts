@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import type { Card } from './cards.ts';
 import { formatCard } from './cards.ts';
 import type { HanaCard } from './hanafuda.ts';
+import type { ItemBlackjackState } from './item-blackjack.ts';
 
 /** 庄闲角色(21 点);AI 与玩家各执一个,互为对家。庄家是机械的银行,按固定规则自动打。 */
 export type Role = 'dealer' | 'player';
@@ -217,19 +218,21 @@ export interface TableState {
   /** 每次写盘 +1;面板据此丢弃旧帧。 */
   version: number;
   /** 当前对局类型;null = 空桌等选游戏。 */
-  game: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | null;
+  game: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb' | null;
   blackjack: BlackjackState | null;
   oldmaid: OldMaidState | null;
   holdem: HoldemState | null;
   hanafuda: HanafudaState | null;
+  /** 21点道具版对局状态;null = 桌上没有道具版对局。 */
+  itemBlackjack: ItemBlackjackState | null;
   ai: SeatState;
   player: SeatState;
   shoe: Card[];
   drawn: number;
   /** 每个游戏独立的座位(筹码+战绩,互不干涉);ai/player 是当前活动局的实时副本。 */
-  gameSeats: Partial<Record<'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda', { ai: SeatState; player: SeatState }>>;
+  gameSeats: Partial<Record<'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb', { ai: SeatState; player: SeatState }>>;
   /** 全局 ai/player 座位属于哪个游戏(筹码按游戏分开计的归属标记)。 */
-  seatsOwner: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | null;
+  seatsOwner: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb' | null;
 }
 
 export function newSeat(startChips: number): SeatState {
@@ -326,6 +329,7 @@ export function newTable(startChips: number): TableState {
     oldmaid: null,
     holdem: null,
     hanafuda: null,
+    itemBlackjack: null,
     ai: newSeat(startChips),
     player: newSeat(startChips),
     shoe: [],
@@ -368,7 +372,8 @@ export function formatHand(cards: readonly Card[]): string[] {
 }
 
 /** 0.5.x 的平面存档结构(没有 blackjack / oldmaid / holdem / hanafuda 子对象键)。 */
-type LegacyTableState = Omit<TableState, 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'gameSeats' | 'seatsOwner'> & {
+type LegacyTableState = Omit<TableState, 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb' | 'itemBlackjack' | 'gameSeats' | 'seatsOwner'> & {
+  itemBlackjack?: ItemBlackjackState | null;
   blackjack?: BlackjackState;
   oldmaid?: OldMaidState;
   holdem?: HoldemState;
@@ -394,6 +399,7 @@ export function loadTable(dataDir: string): TableState | null {
         oldmaid: null,
         holdem: null,
         hanafuda: null,
+        itemBlackjack: null,
         ai: parsed.ai,
         player: parsed.player,
         shoe: Array.isArray(parsed.shoe) ? parsed.shoe : [],
@@ -404,11 +410,11 @@ export function loadTable(dataDir: string): TableState | null {
     }
     // 0.6.x 存档没有 holdem 子对象(0.6.2 及更早):补 null 键,其余原样保留。
     if (parsed.holdem === undefined) {
-      return { ...(parsed as TableState), holdem: null, hanafuda: null, gameSeats: {}, seatsOwner: null };
+      return { ...(parsed as TableState), holdem: null, hanafuda: null, itemBlackjack: null, gameSeats: {}, seatsOwner: null };
     }
     // 0.7.x ~ 1.0.5 存档没有 hanafuda 子对象:补 null 键。
     if (parsed.hanafuda === undefined) {
-      return { ...(parsed as TableState), hanafuda: null };
+      return { ...(parsed as TableState), hanafuda: null, itemBlackjack: null };
     }
     // 0.7.0 开发档没有 gameSeats(筹码当时全局共享):把全局座位回填给挂起的筹码游戏。
     if (parsed.gameSeats === undefined) {

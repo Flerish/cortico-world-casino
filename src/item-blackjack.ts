@@ -1,0 +1,762 @@
+/**
+ * 21 点道具版(id `itemb`)的纯逻辑引擎。
+ * 状态可 JSON 序列化,存进 table.ts 的 itemBlackjack 段;随机源注入,便于定牌测试。
+ * 双人(ai / player)对局:每局随机定庄闲、递增注、密封同时提交、道具在抽牌后开牌前生效、
+ * 揭示后一轮加注、爆牌/双停结算。所有"看到什么"由 viewFor 统一裁切(信息红线)。
+ */
+import { formatCard, freshDeck, shuffled, type Card } from './cards.ts';
+
+export type Side = 'ai' | 'player';
+export type Decision = 'draw' | 'stand' | 'fold';
+export type ItemId =
+  | 'fog' | 'candle' | 'scratch'
+  | 'lighter' | 'whiskey' | 'lottery' | 'magnifier'
+  | 'glue' | 'hat' | 'goldchip';
+
+export interface ItemDef {
+  id: ItemId;
+  name: string;
+  price: number;
+  /** 效果的一句话说明(工具/面板/规则书复用)。 */
+  effect: string;
+}
+
+/** 10 件道具,三档价格。顺序即随机池顺序。 */
+export const ITEM_DEFS: readonly ItemDef[] = [
+  { id: 'fog', name: '迷雾', price: 20, effect: '把本次抽到的牌盖成暗牌(只有自己能看,对局结束揭开);与胶水同一判定位置。' },
+  { id: 'candle', name: '蜡烛', price: 20, effect: '下一局底注临时减少 10(可叠加)。' },
+  { id: 'scratch', name: '刮刮乐', price: 20, effect: '随机获得 0/10/20/30/40/50 筹码。' },
+  { id: 'lighter', name: '打火机', price: 40, effect: '自身手中一张牌点数 +1;对 10 及以上无效但仍消耗。' },
+  { id: 'whiskey', name: '威士忌', price: 40, effect: '自身手中一张牌点数 -1;对 10 以上的牌(J/Q/K)无效,10 可减成 9。' },
+  { id: 'lottery', name: '大乐透', price: 40, effect: '随机获得 0/10/…/100 筹码。' },
+  { id: 'magnifier', name: '放大镜', price: 40, effect: '查看对方一张暗牌(结果只对自己可见,永不公开)。' },
+  { id: 'glue', name: '胶水', price: 80, effect: '本次抽牌重抽两张,自选一张保留。' },
+  { id: 'hat', name: '魔术帽', price: 80, effect: '自己一张手牌与对方任意一张调换;改造跟着牌走,换过来的牌能看见牌面(暗牌互换=互相亮底),按所选位置交换。' },
+  { id: 'goldchip', name: '黄金筹码', price: 80, effect: '本回合庄家必须加注≥100;自己为庄则加注=100+加注量,自己为闲则无视本次跟注。' },
+];
+
+export function itemDef(id: ItemId): ItemDef {
+  return ITEM_DEFS.find((d) => d.id === id)!;
+}
+
+/** 一张牌:rank/suit 同 cards.ts;value 为道具改造后的代表点数(未改造为 undefined);hidden 为对对方隐藏。 */
+export interface IBCard extends Card {
+  value?: number;
+  hidden?: boolean;
+}
+
+export interface ItemUse {
+  item: ItemId;
+  /** 打火机/威士忌:改造自己哪张牌(索引)。 */
+  cardIndex?: number;
+  /** 魔术帽:自己的牌索引 / 对方的牌索引。 */
+  ownIndex?: number;
+  targetIndex?: number;
+}
+
+export interface IBSeat {
+  chips: number;
+  cards: IBCard[];
+  items: ItemId[];
+  /** 本周期密封提交(decide / item 两阶段复用,推进后清空)。 */
+  commitDecision?: Decision;
+  commitItems?: ItemUse[];
+  /** 挂起:下次抽牌变暗(迷雾);本周期黄金筹码标记。 */
+  fogPending: number;
+  goldchip: boolean;
+}
+
+export interface IBOffer { item: ItemId; price: number }
+
+export interface IBResult {
+  at: string;
+  round: number;
+  banker: Side;
+  winner: Side | 'carry' | null;
+  reason: string;
+  pot: number;
+  aiTotal: number;
+  playerTotal: number;
+  aiCards: string[];
+  playerCards: string[];
+  /** 公开道具流水(只写"谁用了什么",不写看到的内容)。 */
+  itemLog: string[];
+}
+
+export type IBPhase = 'shop' | 'decide' | 'item' | 'glue' | 'raise' | 'call' | 'over' | 'matchOver';
+
+export interface ItemBlackjackState {
+  round: number;
+  phase: IBPhase;
+  banker: Side;
+  /** 本局每人底注(10×round − 蜡烛减免)。 */
+  baseBet: number;
+  /** 注金池(双方投入 + 加注 + 滚存)。 */
+  pot: number;
+  /** 双爆滚存,下一局带入。 */
+  carryOver: number;
+  /** 下一局底注累计减免(蜡烛)。 */
+  nextRoundBaseDelta: number;
+  shoe: IBCard[];
+  ai: IBSeat;
+  player: IBSeat;
+  /** 在售三张(第 2 局起)。 */
+  offers: IBOffer[];
+  /** 胶水候选牌(按 side;本周期抽的最后一张将被替换)。 */
+  glueChoice: Record<Side, IBCard[]>;
+  gluePicked: Record<Side, boolean>;
+  /** 加注环节状态。 */
+  raise: {
+    raiser: Side | null;
+    amount: number;
+    bankerPassed: boolean;
+    allIn: boolean;
+    /** 黄金筹码:庄家本回合被强制加注 / 闲家本回合可无视跟注。 */
+    forcedBy: Side | null;
+    exemptSide: Side | null;
+  };
+  /** 本周期各方是否抽过牌(胶水只作用于本人抽的那张)。 */
+  drewBy: Record<Side, boolean>;
+  /** 上一周期双方的决策(双停判定用)。 */
+  lastDecisions: Record<Side, Decision | null>;
+  revealed: boolean;
+  lastResult: IBResult | null;
+  history: IBResult[];
+  /** 私有回执:放大镜看到的内容,按 side 隔离,永不进公开快照。 */
+  privateReceipts: Record<Side, string[]>;
+  /** 公开道具流水(结算时并入历史)。 */
+  publicLog: string[];
+}
+
+// ── 计点 ──────────────────────────────────────────────────────────────
+
+/** 一张牌的代表点数:改造牌用 value(固定、不再是 A、不软手);否则按 21 点常规。 */
+export function ibCardPoints(card: IBCard): number {
+  if (card.value !== undefined) return card.value;
+  if (card.rank === 1) return 1;
+  return card.rank > 10 ? 10 : card.rank;
+}
+
+export interface IBHandValue { total: number; soft: boolean; bust: boolean }
+
+export function ibHandValue(cards: readonly IBCard[]): IBHandValue {
+  let total = 0;
+  let aces = 0;
+  for (const c of cards) {
+    if (c.value !== undefined) total += c.value;
+    else if (c.rank === 1) { total += 1; aces++; }
+    else total += c.rank > 10 ? 10 : c.rank;
+  }
+  let soft = false;
+  if (aces > 0 && total + 10 <= 21) { total += 10; soft = true; }
+  return { total, soft, bust: total > 21 };
+}
+
+/** 牌是否可被点数改造(未被改造过)。
+ *  打火机「对 10 及以上无效」→ 仅 rank 1–9;
+ *  威士忌「对 10 以上无效」→ rank 1–10(10 可减成 9),J/Q/K(rank 11–13)无效。 */
+export function ibModifiable(card: IBCard, item: 'lighter' | 'whiskey'): boolean {
+  return card.value === undefined && card.rank >= 1 && card.rank <= (item === 'lighter' ? 9 : 10);
+}
+
+// ── 工具 ──────────────────────────────────────────────────────────────
+
+const other = (s: Side): Side => (s === 'ai' ? 'player' : 'ai');
+
+function randomItem(rng: () => number): ItemId {
+  return ITEM_DEFS[Math.floor(rng() * ITEM_DEFS.length)]!.id;
+}
+
+function lotteryValue(rng: () => number, max: number): number {
+  return Math.floor(rng() * (max / 10 + 1)) * 10;
+}
+
+function logPublic(state: ItemBlackjackState, line: string): void {
+  state.publicLog.push(line);
+}
+
+function logPrivate(state: ItemBlackjackState, side: Side, line: string): void {
+  state.privateReceipts[side].push(line);
+}
+
+// ── 建场 / 开局 ───────────────────────────────────────────────────────
+
+function newSeat(chips: number): IBSeat {
+  return { chips, cards: [], items: [], fogPending: 0, goldchip: false };
+}
+
+/** 新开一场(整场):第 1 局、随机庄闲、各自发 1 明 1 暗、首局各免费 1 件道具。 */
+export function ibNewState(startChips: number, rng: () => number, now = new Date().toISOString()): ItemBlackjackState {
+  const state: ItemBlackjackState = {
+    round: 1,
+    phase: 'decide',
+    banker: rng() < 0.5 ? 'ai' : 'player',
+    baseBet: 10,
+    pot: 0,
+    carryOver: 0,
+    nextRoundBaseDelta: 0,
+    shoe: shuffled(freshDeck(), rng),
+    ai: newSeat(startChips),
+    player: newSeat(startChips),
+    offers: [],
+    glueChoice: { ai: [], player: [] },
+    gluePicked: { ai: false, player: false },
+    raise: { raiser: null, amount: 0, bankerPassed: false, allIn: false, forcedBy: null, exemptSide: null },
+    drewBy: { ai: false, player: false },
+    lastDecisions: { ai: null, player: null },
+    revealed: false,
+    lastResult: null,
+    history: [],
+    privateReceipts: { ai: [], player: [] },
+    publicLog: [],
+  };
+  // 第 1 局入池 10×1(首局按 10;后续 ibNextRound 递增)。
+  for (const side of ['ai', 'player'] as const) {
+    state[side].chips -= state.baseBet;
+    state.pot += state.baseBet;
+  }
+  dealInitial(state, rng);
+  // 首局免费各 1 件(公开陈列由快照层展示 items)。
+  state.ai.items.push(randomItem(rng));
+  state.player.items.push(randomItem(rng));
+  logPublic(state, `第 1 局开始,${state.banker === 'ai' ? 'AI' : '玩家'}坐庄;双方各免费获得 1 件道具。`);
+  return state;
+}
+
+function draw(state: ItemBlackjackState, rng: () => number): IBCard {
+  if (!state.shoe.length) state.shoe = shuffled(freshDeck(), rng);
+  return state.shoe.pop()!;
+}
+
+function dealInitial(state: ItemBlackjackState, rng: () => number): void {
+  for (const side of ['ai', 'player'] as const) {
+    const up = draw(state, rng);
+    const down = draw(state, rng);
+    down.hidden = true; // 初始暗牌:对对方隐藏,本人可见,结算揭开
+    state[side].cards = [up, down];
+    state[side].fogPending = 0;
+    state[side].goldchip = false;
+    state[side].commitDecision = undefined;
+    state[side].commitItems = undefined;
+  }
+  state.drewBy = { ai: false, player: false };
+  state.lastDecisions = { ai: null, player: null };
+}
+
+/** 进入下一局:递增注、扣入池、随机庄闲、发牌、刷新在售三张。入池不足直接判负。 */
+export function ibNextRound(state: ItemBlackjackState, rng: () => number, now = new Date().toISOString()): ItemBlackjackState | null {
+  if (state.phase !== 'over') return null;
+  const next = state.round + 1;
+  state.round = next;
+  state.baseBet = Math.max(0, 10 * next - state.nextRoundBaseDelta);
+  state.nextRoundBaseDelta = 0;
+  state.banker = rng() < 0.5 ? 'ai' : 'player';
+  state.pot = state.carryOver;
+  state.carryOver = 0;
+  state.revealed = false;
+  state.publicLog = [];
+  state.privateReceipts = { ai: [], player: [] };
+  state.glueChoice = { ai: [], player: [] };
+  state.gluePicked = { ai: false, player: false };
+  state.raise = { raiser: null, amount: 0, bankerPassed: false, allIn: false, forcedBy: null, exemptSide: null };
+
+  // 入池不足:单方判负;双方都不足则筹码更少者判负。
+  const aiShort = state.ai.chips < state.baseBet;
+  const playerShort = state.player.chips < state.baseBet;
+  if (aiShort || playerShort) {
+    const loser: Side = aiShort && playerShort
+      ? (state.ai.chips <= state.player.chips ? 'ai' : 'player')
+      : aiShort ? 'ai' : 'player';
+    const winner = other(loser);
+    state.pot += state[loser].chips;
+    state[loser].chips = 0;
+    state[winner].chips += state.pot;
+    finalize(state, winner, '入池筹码不足', rng, now);
+    return state;
+  }
+  for (const side of ['ai', 'player'] as const) {
+    state[side].chips -= state.baseBet;
+    state.pot += state.baseBet;
+  }
+  dealInitial(state, rng);
+  // 第 2 局起:随机三张在售(可全买),玩家先购买再进入 decide。
+  // 洗全池取前三(而非 while 抽去重):固定/退化的 rng 也不会死循环。
+  const pool = ITEM_DEFS.map((d) => d.id);
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [pool[i], pool[j]] = [pool[j]!, pool[i]!];
+  }
+  state.offers = pool.slice(0, 3).map((item) => ({ item, price: itemDef(item).price }));
+  state.phase = 'shop';
+  return state;
+}
+
+// ── 道具获取 ──────────────────────────────────────────────────────────
+
+/** 购买在售道具(一次可买 1–3 件 / 全买)。校验通过返回 null,否则错误文案。 */
+export function ibBuy(state: ItemBlackjackState, side: Side, ids: ItemId[]): string | null {
+  if (state.phase !== 'shop') return '现在不是购买道具的阶段。';
+  if (!ids.length) return '至少选一件道具。';
+  if (ids.length > 3) return '一次最多买三件。';
+  const count = new Map<ItemId, number>();
+  for (const id of ids) {
+    const offer = state.offers.find((o) => o.item === id);
+    if (!offer) return `道具 ${id} 不在本次在售列表。`;
+    count.set(id, (count.get(id) ?? 0) + 1);
+  }
+  const price = [...count.entries()].reduce((sum, [id, n]) => sum + itemDef(id).price * n, 0);
+  if (price > state[side].chips) return `筹码不足,需要 ${price},你只有 ${state[side].chips}。`;
+  const after = state[side].items.length + ids.length;
+  if (after > 3) return `最多持有 3 件道具(现有 ${state[side].items.length},再买 ${ids.length} 件会超)。先弃掉一件。`;
+  state[side].chips -= price;
+  state[side].items.push(...ids);
+  // 买完即移除在售(双方共享三张,先买先得)。
+  state.offers = state.offers.filter((o) => !ids.includes(o.item));
+  logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}花 ${price} 筹码买了 ${ids.map((id) => itemDef(id).name).join('、')}。`);
+  if (!state.offers.length) state.phase = 'decide';
+  return null;
+}
+
+/** 满手弃一件(公开陈列)。 */
+export function ibDiscard(state: ItemBlackjackState, side: Side, index: number): string | null {
+  if (!Number.isInteger(index) || index < 0 || index >= state[side].items.length) return `道具索引要在 0–${state[side].items.length - 1} 之间。`;
+  const [id] = state[side].items.splice(index, 1);
+  logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}弃掉了 ${itemDef(id!).name}。`);
+  return null;
+}
+
+/** 跳过购买(可买 0–3 件,也可不买)。 */
+export function ibSkipShop(state: ItemBlackjackState): string | null {
+  if (state.phase !== 'shop') return '现在不是购买道具的阶段。';
+  state.offers = [];
+  state.phase = 'decide';
+  return null;
+}
+
+// ── 决策周期 ──────────────────────────────────────────────────────────
+
+/** 密封提交「抽/停/弃」。收齐双方后推进。 */
+export function ibCommitDecision(state: ItemBlackjackState, side: Side, decision: Decision, rng: () => number, now = new Date().toISOString()): string | null {
+  if (state.phase !== 'decide') return '现在不是提交决策的阶段。';
+  if (!['draw', 'stand', 'fold'].includes(decision)) return '决策要写 draw / stand / fold。';
+  state[side].commitDecision = decision;
+  if (!state.ai.commitDecision || !state.player.commitDecision) return null;
+  const a = state.ai.commitDecision;
+  const p = state.player.commitDecision;
+  state.lastDecisions = { ai: a, player: p };
+  state.ai.commitDecision = undefined;
+  state.player.commitDecision = undefined;
+
+  // 弃牌优先级最高:不开牌、不用道具,池归对方。
+  if (a === 'fold' || p === 'fold') {
+    // 双方都弃:按同点庄家判负的精神,池归闲家。
+    const winner: Side = a === 'fold' && p === 'fold'
+      ? (state.banker === 'ai' ? 'player' : 'ai')
+      : a === 'fold' ? 'player' : 'ai';
+    logPublic(state, `${winner === 'ai' ? 'AI' : '玩家'}弃牌,对方直接拿下注金池(本周期不开牌、不用道具)。`);
+    finalize(state, winner, '对方弃牌', rng, now);
+    return null;
+  }
+
+  // 抽牌子阶段:抽的牌默认公开;挂起的迷雾让它对对方隐藏。
+  state.drewBy = { ai: false, player: false };
+  for (const s of ['ai', 'player'] as const) {
+    if ((s === 'ai' ? a : p) !== 'draw') continue;
+    const card = draw(state, rng);
+    if (state[s].fogPending > 0) { card.hidden = true; state[s].fogPending--; }
+    state[s].cards.push(card);
+    state.drewBy[s] = true;
+  }
+  state.phase = 'item';
+  return null;
+}
+
+/** 密封提交本周期道具使用(0–2 件)。收齐双方后判定。 */
+export function ibCommitItems(state: ItemBlackjackState, side: Side, uses: ItemUse[], rng: () => number, now = new Date().toISOString()): string | null {
+  if (state.phase !== 'item') return '现在不是使用道具的阶段。';
+  if (uses.length > 2) return '每个周期最多使用 2 件道具。';
+  for (const u of uses) {
+    if (!state[side].items.includes(u.item)) return `你没有 ${itemDef(u.item).name}。`;
+  }
+  state[side].commitItems = uses;
+  if (!state.ai.commitItems || !state.player.commitItems) return null;
+  const aiUses = state.ai.commitItems ?? [];
+  const pUses = state.player.commitItems ?? [];
+  state.ai.commitItems = undefined;
+  state.player.commitItems = undefined;
+
+  // 先公开"用了什么"(判定结果里再写具体)。
+  for (const [s, uses] of [['ai', aiUses], ['player', pUses]] as const) {
+    if (uses.length) logPublic(state, `${s === 'ai' ? 'AI' : '玩家'}使用了:${uses.map((u) => itemDef(u.item).name).join('、')}。`);
+  }
+
+  // 庄家优先判定:先庄家全部道具 → 检查闲家是否因此爆牌 → 再闲家道具(爆牌则消耗无效)。
+  const order: Array<[Side, ItemUse[]]> = state.banker === 'ai'
+    ? [['ai', aiUses], ['player', pUses]]
+    : [['player', pUses], ['ai', aiUses]];
+  let glueUsed = false;
+  for (let i = 0; i < order.length; i++) {
+    const [s, uses] = order[i]!;
+    if (i === 1 && ibHandValue(state[other(s)].cards).bust) {
+      // 先手道具已让对方爆牌 → 后手道具消耗但无效。
+      if (uses.length) logPublic(state, `${s === 'ai' ? 'AI' : '玩家'}的道具因对方已爆牌而失效(道具照样消耗)。`);
+      for (const u of uses) consume(state, s, u.item);
+      continue;
+    }
+    for (const u of uses) {
+      const needsGlue = applyItem(state, s, u, rng);
+      if (needsGlue) glueUsed = true;
+      consume(state, s, u.item);
+    }
+  }
+
+  if (glueUsed) {
+    state.phase = 'glue';
+    // AI 的胶水自动选点数大的那张(玩家走工具/面板)。
+    if (state.glueChoice.ai.length && !state.gluePicked.ai) autoPickGlue(state, 'ai');
+    return null;
+  }
+  advanceToReveal(state, rng, now);
+  return null;
+}
+
+function consume(state: ItemBlackjackState, side: Side, id: ItemId): void {
+  const idx = state[side].items.indexOf(id);
+  if (idx >= 0) state[side].items.splice(idx, 1);
+}
+
+/** 施放一件道具;返回 true 表示需要进入胶水选择阶段。 */
+function applyItem(state: ItemBlackjackState, side: Side, u: ItemUse, rng: () => number): boolean {
+  const me = state[side];
+  const opp = state[other(side)];
+  switch (u.item) {
+    case 'scratch':
+      me.chips += lotteryValue(rng, 50);
+      return false;
+    case 'lottery':
+      me.chips += lotteryValue(rng, 100);
+      return false;
+    case 'candle':
+      state.nextRoundBaseDelta += 10;
+      return false;
+    case 'fog': {
+      // 与胶水同一判定位置:在道具阶段直接把本次抽到的牌盖成暗牌(只有自己能看,结算揭开)。
+      if (state.drewBy[side] && me.cards.length) {
+        const last = me.cards.length - 1;
+        me.cards[last]!.hidden = true;
+        logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}用迷雾盖住了本次抽到的牌(内容未公开)。`);
+      } else {
+        logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}用了迷雾,但本周期没有新抽的牌。`);
+      }
+      return false;
+    }
+    case 'lighter':
+    case 'whiskey': {
+      const idx = u.cardIndex ?? 0;
+      const card = me.cards[idx];
+      if (card && ibModifiable(card, u.item)) {
+        card.value = ibCardPoints(card) + (u.item === 'lighter' ? 1 : -1);
+        logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}改造了第 ${idx + 1} 张牌的点数。`);
+      } else {
+        logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}的${itemDef(u.item).name}对目标牌无效(道具已消耗)。`);
+      }
+      return false;
+    }
+    case 'magnifier': {
+      const hidden = opp.cards.filter((c) => c.hidden);
+      if (hidden.length) {
+        const idx = hidden.length === 1 ? 0 : Math.min(Math.max(u.targetIndex ?? 0, 0), hidden.length - 1);
+        const card = hidden[idx]!;
+        logPrivate(state, side, `放大镜:你看到对方一张暗牌是 ${formatCard(card)}(代表点数 ${ibCardPoints(card)})。`);
+        logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}用放大镜窥探了对方的暗牌(看到的内容未公开)。`);
+      } else {
+        logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}用了放大镜,但对方没有暗牌。`);
+      }
+      return false;
+    }
+    case 'glue': {
+      // 本周期抽到的最后一张牌将被二选一替换;预抽两张候选。
+      const last = me.cards.length - 1;
+      if (!state.drewBy[side] || last < 2) {
+        logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}用了胶水,但本周期没有可重抽的牌(道具已消耗)。`);
+        return false;
+      }
+      state.glueChoice[side] = [draw(state, rng), draw(state, rng)];
+      state.gluePicked[side] = false;
+      return true;
+    }
+    case 'hat': {
+      const oi = u.ownIndex ?? 0;
+      const ti = u.targetIndex ?? 0;
+      const mine = me.cards[oi];
+      const theirs = opp.cards[ti];
+      if (mine && theirs) {
+        // 按"位置"交换:双方同一判定轮次里,即使对方先换过牌,也仍按提交时的两个位置取当前牌。
+        // 点数改造跟着牌走(rank/suit/value 一起搬),换过来的牌新主人能看见牌面 → 两张牌都揭开。
+        const mr = mine.rank, ms = mine.suit, mv = mine.value;
+        mine.rank = theirs.rank; mine.suit = theirs.suit; mine.value = theirs.value;
+        theirs.rank = mr; theirs.suit = ms; theirs.value = mv;
+        mine.hidden = false;
+        theirs.hidden = false;
+        logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}用魔术帽按位置调换了一张手牌,两张牌的牌面都亮了出来。`);
+      }
+      return false;
+    }
+    case 'goldchip':
+      state.raise.forcedBy = side;
+      if (side === state.banker) state.raise.exemptSide = null;
+      else state.raise.exemptSide = side; // 闲家用:可无视本次跟注
+      logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}激活了黄金筹码:本回合庄家必须加注≥100。`);
+      return false;
+  }
+}
+
+/** 胶水二选一。 */
+export function ibPickGlue(state: ItemBlackjackState, side: Side, index: number): string | null {
+  if (state.phase !== 'glue') return '现在不是胶水选择阶段。';
+  const choices = state.glueChoice[side];
+  if (!choices.length) return '你没有待选的胶水牌。';
+  if (!Number.isInteger(index) || index < 0 || index >= choices.length) return `选择索引要在 0–${choices.length - 1} 之间。`;
+  const picked = choices[index]!;
+  const last = state[side].cards.length - 1;
+  state[side].cards[last] = { ...picked, hidden: state[side].cards[last]!.hidden };
+  state.gluePicked[side] = true;
+  state.glueChoice[side] = [];
+  logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}用胶水重抽后选定了一张牌。`);
+  return null;
+}
+
+function autoPickGlue(state: ItemBlackjackState, side: Side): void {
+  const choices = state.glueChoice[side];
+  if (!choices.length) return;
+  let best = 0;
+  for (let i = 1; i < choices.length; i++) {
+    if (ibCardPoints(choices[i]!) > ibCardPoints(choices[best]!)) best = i;
+  }
+  const err = ibPickGlue(state, side, best);
+  if (err) throw new Error(err);
+}
+
+function advanceToReveal(state: ItemBlackjackState, rng: () => number, now: string): void {
+  state.glueChoice = { ai: [], player: [] };
+  const aiBust = ibHandValue(state.ai.cards).bust;
+  const playerBust = ibHandValue(state.player.cards).bust;
+  if (aiBust || playerBust) {
+    state.revealed = true;
+    const winner: Side | 'carry' = aiBust && playerBust ? 'carry' : aiBust ? 'player' : 'ai';
+    logPublic(state, winner === 'carry' ? '双方同时爆牌,注金池滚存下一局。' : `${winner === 'ai' ? 'AI' : '玩家'}爆牌,对方拿下注金池。`);
+    finalize(state, winner, winner === 'carry' ? '双方爆牌滚存' : '对方爆牌', rng, now);
+    return;
+  }
+  // 揭示(明牌 + 本次抽牌,暗牌仍盖着;道具判定已在 item 阶段完成)。
+  // 加注环节:庄家先选加注或放弃。
+  state.phase = 'raise';
+  state.raise = {
+    raiser: null, amount: 0, bankerPassed: false, allIn: false,
+    forcedBy: state.raise.forcedBy, exemptSide: state.raise.exemptSide,
+  };
+}
+
+// ── 加注 ──────────────────────────────────────────────────────────────
+
+/** 加注上限:2×本局底注,且不超过自己的筹码。 */
+export function ibRaiseCap(state: ItemBlackjackState, side: Side): number {
+  return Math.min(2 * state.baseBet, state[side].chips);
+}
+
+/** 庄家先选加注(amount)或放弃(amount=null)。放弃后轮到闲家。 */
+export function ibRaise(state: ItemBlackjackState, side: Side, amount: number | null, rng: () => number, now = new Date().toISOString()): string | null {
+  if (state.phase !== 'raise') return '现在不是加注阶段。';
+  const forced = state.raise.forcedBy === state.banker && side === state.banker;
+  if (side !== state.banker && !state.raise.bankerPassed) return '庄家还没决定加注或放弃。';
+  if (amount === null) {
+    if (forced) return '黄金筹码生效:庄家本回合必须加注,不能放弃。';
+    if (side === state.banker) {
+      state.raise.bankerPassed = true;
+      logPublic(state, '庄家放弃加注,选择权交给闲家。');
+      return null;
+    }
+    // 双方都不加注 → 结算判定。
+    resolveAfterBetting(state, rng, now);
+    return null;
+  }
+  if (!Number.isSafeInteger(amount) || amount < 10) return '加注额至少 10 筹码。';
+  let actual = amount;
+  if (forced) {
+    actual = 100 + amount; // 黄金筹码:自己为庄则加注 = 100 + 加注量,覆盖上限
+    if (state[side].chips < actual) actual = state[side].chips; // 不足则 all-in
+  } else if (actual > ibRaiseCap(state, side)) {
+    return `加注额要在 10–${ibRaiseCap(state, side)} 之间。`;
+  }
+  state.raise.raiser = side;
+  state.raise.amount = actual;
+  state.raise.allIn = actual >= state[side].chips;
+  state[side].chips -= actual;
+  state.pot += actual;
+  logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}加注 ${actual}${state.raise.allIn ? '(全押)' : ''}。`);
+  state.phase = 'call';
+  return null;
+}
+
+/** 被加注方:跟注(true,不够则自动 all-in)/ 不跟(false,池归加注方)。 */
+export function ibCall(state: ItemBlackjackState, side: Side, call: boolean, rng: () => number, now = new Date().toISOString()): string | null {
+  if (state.phase !== 'call') return '现在不是跟注阶段。';
+  if (side === state.raise.raiser) return '加注方不需要跟注。';
+  // 黄金筹码:闲家可无视本次跟注(不投筹码,对局继续)。
+  if (state.raise.exemptSide === side) {
+    logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}激活黄金筹码豁免,无视本次跟注。`);
+    state.raise.exemptSide = null;
+    resolveAfterBetting(state, rng, now);
+    return null;
+  }
+  if (!call) {
+    const winner = state.raise.raiser!;
+    logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}选择不跟,注金池归加注方。`);
+    finalize(state, winner, '对方不跟注', rng, now);
+    return null;
+  }
+  const need = Math.min(state.raise.amount, state[side].chips);
+  state[side].chips -= need;
+  state.pot += need;
+  if (need < state.raise.amount) {
+    state.raise.allIn = true;
+    logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}筹码不足,全部押上(all-in),本周期加注锁定。`);
+  } else {
+    logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}跟注 ${need}。`);
+  }
+  resolveAfterBetting(state, rng, now);
+  return null;
+}
+
+/** 加注结束后:爆牌/双停 → 结算;否则下一决策周期。 */
+function resolveAfterBetting(state: ItemBlackjackState, rng: () => number, now: string): void {
+  state.raise.raiser = null;
+  state.raise.forcedBy = null;
+  state.raise.exemptSide = null;
+  const aiBust = ibHandValue(state.ai.cards).bust;
+  const playerBust = ibHandValue(state.player.cards).bust;
+  if (aiBust || playerBust) {
+    state.revealed = true;
+    const winner: Side | 'carry' = aiBust && playerBust ? 'carry' : aiBust ? 'player' : 'ai';
+    finalize(state, winner, winner === 'carry' ? '双方爆牌滚存' : '对方爆牌', rng, now);
+    return;
+  }
+  const bothStand = state.lastDecisions.ai === 'stand' && state.lastDecisions.player === 'stand';
+  if (bothStand) {
+    state.revealed = true;
+    const at = ibHandValue(state.ai.cards).total;
+    const pt = ibHandValue(state.player.cards).total;
+    // 同点庄家判负。
+    const winner: Side = at === pt
+      ? (state.banker === 'ai' ? 'player' : 'ai')
+      : at > pt ? 'ai' : 'player';
+    finalize(state, winner, at === pt ? '同点庄家判负' : '点数更高', rng, now);
+    return;
+  }
+  // 下一决策周期:清空双方提交、保留手牌与道具。
+  state.phase = 'decide';
+  state.drewBy = { ai: false, player: false };
+  state.lastDecisions = { ai: null, player: null };
+  state.ai.commitDecision = undefined;
+  state.player.commitDecision = undefined;
+  state.ai.commitItems = undefined;
+  state.player.commitItems = undefined;
+}
+
+/** 结算:池归赢家(或滚存)、写历史、判整场结束。 */
+function finalize(state: ItemBlackjackState, winner: Side | 'carry', reason: string, _rng: () => number, now: string): void {
+  state.revealed = true;
+  const pot = state.pot;
+  if (winner === 'carry') state.carryOver += pot;
+  else state[winner].chips += pot;
+  state.pot = 0;
+  const result: IBResult = {
+    at: now,
+    round: state.round,
+    banker: state.banker,
+    winner,
+    reason,
+    pot,
+    aiTotal: ibHandValue(state.ai.cards).total,
+    playerTotal: ibHandValue(state.player.cards).total,
+    aiCards: state.ai.cards.map((c) => formatCard(c)),
+    playerCards: state.player.cards.map((c) => formatCard(c)),
+    itemLog: [...state.publicLog],
+  };
+  state.lastResult = result;
+  state.history.unshift(result);
+  if (state.history.length > 30) state.history.length = 30;
+  state.publicLog = [];
+  const matchOver = state.ai.chips <= 0 || state.player.chips <= 0;
+  state.phase = matchOver ? 'matchOver' : 'over';
+  if (matchOver) logPublic(state, state.ai.chips <= 0 && state.player.chips <= 0 ? '双方筹码清零,平局收场。' : `${state.ai.chips <= 0 ? 'AI' : '玩家'}筹码清零,整场结束。`);
+}
+
+// ── 视角快照(信息红线) ────────────────────────────────────────────────
+
+export interface IBView {
+  round: number;
+  phase: IBPhase;
+  banker: Side;
+  baseBet: number;
+  pot: number;
+  carryOver: number;
+  revealed: boolean;
+  aiChips: number;
+  playerChips: number;
+  /** 指定视角能看到的牌:自己的全亮(含隐藏),对方的隐藏牌以 '🂠' 代替(终局揭开)。 */
+  aiCards: Array<{ text: string; total: number | null }>;
+  playerCards: Array<{ text: string; total: number | null }>;
+  myItems: ItemId[];
+  oppItemCount: number;
+  offers: IBOffer[];
+  glueChoices: IBCard[] | null;
+  raise: { raiser: Side | null; amount: number; cap: number };
+  lastResult: IBResult | null;
+  history: IBResult[];
+  publicLog: string[];
+  privateReceipts: string[];
+  /** 是否轮到该视角提交(决定 UI 是否启用控件)。 */
+  waitingFor: 'decide' | 'item' | 'glue' | 'raise' | 'call' | 'shop' | null;
+}
+
+/** 生成某方视角。viewer 为 null 时按"公开解说"处理(双方暗牌都不亮)。 */
+export function ibView(state: ItemBlackjackState, viewer: Side | null): IBView {
+  const cardsOf = (side: Side) => state[side].cards.map((c) => {
+    const hiddenToViewer = viewer !== side && c.hidden && !state.revealed;
+    return hiddenToViewer
+      ? { text: '🂠', total: null }
+      : { text: formatCard(c) + (c.value !== undefined ? `(${c.value})` : ''), total: ibCardPoints(c) };
+  });
+  const waitingFor = !viewer ? null
+    : state.phase === 'shop' ? 'shop'
+      : state.phase === 'decide' ? (!state[viewer].commitDecision ? 'decide' : null)
+        : state.phase === 'item' ? (!state[viewer].commitItems ? 'item' : null)
+          : state.phase === 'glue' ? (!state.gluePicked[viewer] && state.glueChoice[viewer].length ? 'glue' : null)
+            : state.phase === 'raise' ? ((viewer === state.banker && !state.raise.bankerPassed) || (viewer !== state.banker && state.raise.bankerPassed) ? 'raise' : null)
+              : state.phase === 'call' ? (viewer !== state.raise.raiser ? 'call' : null)
+                : null;
+  return {
+    round: state.round,
+    phase: state.phase,
+    banker: state.banker,
+    baseBet: state.baseBet,
+    pot: state.pot,
+    carryOver: state.carryOver,
+    revealed: state.revealed,
+    aiChips: state.ai.chips,
+    playerChips: state.player.chips,
+    aiCards: cardsOf('ai'),
+    playerCards: cardsOf('player'),
+    myItems: viewer ? [...state[viewer].items] : [],
+    oppItemCount: viewer ? state[other(viewer)].items.length : 0,
+    offers: state.offers.map((o) => ({ ...o })),
+    glueChoices: viewer && state.glueChoice[viewer].length ? state.glueChoice[viewer].map((c) => ({ ...c })) : null,
+    raise: { raiser: state.raise.raiser, amount: state.raise.amount, cap: viewer ? ibRaiseCap(state, viewer) : 0 },
+    lastResult: state.lastResult,
+    history: state.history.slice(0, 10),
+    publicLog: [...state.publicLog],
+    privateReceipts: viewer ? [...state.privateReceipts[viewer]] : [],
+    waitingFor,
+  };
+}

@@ -352,6 +352,30 @@ const zh = {
                 : cat === 2 ? `两对 ${r[0]} 和 ${r[1]}`
                   : cat === 1 ? `一对 ${r[0]}`
                     : `高牌 ${r[0]}`,
+  itembLobby: {
+    title: '21点道具版',
+    tag: 'ITEM BJK',
+    desc: '每局抽签定庄闲、注金逐局递增;1明1暗、道具公开陈列但使用保密,开牌后加注——同点庄家判负,双爆滚存。',
+    start: '开局',
+    kw: '道具 21点 道具版 itemb item blackjack',
+  },
+  itemb: {
+    round: (n: number) => `第 ${n} 局`,
+    bankerAi: 'AI 坐庄', band: '', bankerMe: '你坐庄',
+    baseBet: (n: number) => `底注 ${n}`,
+    pot: (n: number) => `注金池 ${n}`,
+    carry: (n: number) => `滚存 ${n}`,
+    myCards: '你的牌', oppCards: '对方明牌', hidden: '🂠',
+    items: '你的道具', oppItems: (n: number) => `对方持有 ${n} 件`,
+    offers: '在售道具', buy: '买下选中', skip: '不买', discard: '弃掉选中',
+    decide: '提交决策', draw: '抽牌', stand: '停牌', fold: '放弃',
+    useItems: '使用道具(最多2件)', noItems: '无', glue: '重抽二选一',
+    raise: '加注', pass: '放弃加注', call: '跟注', noCall: '不跟',
+    nextRound: '下一局', waiting: '等对方提交…', yourTurn: '轮到你',
+    result: (who: string, reason: string, pot: number) => `${who}赢下 ${pot}(${reason})`,
+    carryResult: (pot: number) => `双爆滚存 ${pot}`,
+    matchOver: '整场结束', playAgain: '再来一场', receipt: '道具回执',
+  },
 };
 
 export type PanelText = typeof zh;
@@ -704,6 +728,30 @@ const en: PanelText = {
                 : cat === 2 ? `two pair, ${r[0]}s and ${r[1]}s`
                   : cat === 1 ? `a pair of ${r[0]}s`
                     : `high card ${r[0]}`,
+  itembLobby: {
+    title: 'Item Blackjack',
+    tag: 'ITEM BJK',
+    desc: 'Coin-flip banker each round, escalating stakes; one up one down, items public but use secret, raise after reveal — ties go to the player, double bust carries.',
+    start: 'Start',
+    kw: 'item itemb blackjack 21 point',
+  },
+  itemb: {
+    round: (n) => `Round ${n}`,
+    bankerAi: 'AI is banker', band: '', bankerMe: 'You are banker',
+    baseBet: (n) => `Base bet ${n}`,
+    pot: (n) => `Pot ${n}`,
+    carry: (n) => `Carry ${n}`,
+    myCards: 'Your cards', oppCards: 'Opponent up-cards', hidden: '🂠',
+    items: 'Your items', oppItems: (n) => `Opponent holds ${n}`,
+    offers: 'Items for sale', buy: 'Buy selected', skip: 'Pass', discard: 'Discard selected',
+    decide: 'Submit decision', draw: 'Draw', stand: 'Stand', fold: 'Fold',
+    useItems: 'Use items (max 2)', noItems: 'None', glue: 'Pick one redraw',
+    raise: 'Raise', pass: 'Pass raise', call: 'Call', noCall: 'Fold to raise',
+    nextRound: 'Next round', waiting: 'Waiting for opponent…', yourTurn: 'Your turn',
+    result: (who, reason, pot) => `${who} wins ${pot} (${reason})`,
+    carryResult: (pot) => `Double bust, carry ${pot}`,
+    matchOver: 'Match over', playAgain: 'Play again', receipt: 'Item receipts',
+  },
 };
 
 export type PanelTables = { zh: PanelText; en: PanelText };

@@ -53,11 +53,11 @@ interface MatchView {
 interface Snapshot {
   version: number;
   spectate?: boolean;
-  game: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | null;
+  game: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb' | null;
   /** 有未完对局的游戏(打开时面板弹「继续/重新开始」)。 */
-  pausedGames?: Array<'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda'>;
+  pausedGames?: Array<'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb'>;
   /** 各游戏自己的筹码(筹码按游戏分开计)。 */
-  gameChips?: Partial<Record<'blackjack' | 'holdem' | 'hanafuda', { ai: number; player: number }>>;
+  gameChips?: Partial<Record<'blackjack' | 'holdem' | 'hanafuda' | 'itemb', { ai: number; player: number }>>;
   ai: SeatView;
   player: SeatView;
   minBet: number;
@@ -137,6 +137,22 @@ interface Snapshot {
   pickOwner?: 'ai' | 'player' | null;
   newYaku?: string[];
   hanafudaHistory?: Array<{ at: string; round: number; winner: string; aiScore: number; playerScore: number }>;
+  // ── 21点道具版(game==='itemb') ──
+  banker?: 'ai' | 'player';
+  baseBet?: number;
+  carryOver?: number;
+  revealed?: boolean;
+  ibAiCards?: Array<{ text: string; total: number | null }>;
+  ibPlayerCards?: Array<{ text: string; total: number | null }>;
+  myItems?: string[];
+  oppItemCount?: number;
+  offers?: Array<{ item: string; price: number }>;
+  glueChoices?: Array<{ rank: number; suit: number; value?: number }> | null;
+  raise?: { raiser: 'ai' | 'player' | null; amount: number; cap: number };
+  waitingFor?: 'decide' | 'item' | 'glue' | 'raise' | 'call' | 'shop' | null;
+  publicLog?: string[];
+  privateReceipts?: string[];
+  itembHistory?: Array<{ round: number; winner: string; reason: string; pot: number }>;
 }
 
 interface HanafudaCollectView {
@@ -557,6 +573,34 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     .hcard svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
     .hcard.mini { width: 33px; height: 55px; border-radius: 4px; }
     .hcard.mini.tilt { transform: rotate(7deg) translateY(-2px); }
+    .ib-mini { width: 33px; height: 46px; display: flex; align-items: center; justify-content: center;
+      font-size: 20px; border-radius: 4px; background: rgba(244,239,226,.12); color: #f4efe2; }
+    .ib-table { display: flex; flex-direction: column; gap: 14px; align-items: center; padding: 10px 0; }
+    .ib-head { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; color: #d8d2bf; font-size: 13px; }
+    .ib-round, .ib-pot { color: #f0d47a; font-weight: 700; }
+    .ib-carry { color: #e88; }
+    .ib-cards { display: flex; gap: 28px; justify-content: center; flex-wrap: wrap; }
+    .ib-side { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    .ib-side-title { color: #cfc8b5; font-size: 12px; letter-spacing: .5px; }
+    .ib-card-row { display: flex; gap: 6px; }
+    .ib-card { width: 56px; height: 78px; border-radius: 5px; background: #f4efe2; color: #16221a;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+      box-shadow: 0 3px 8px rgba(0,0,0,.45); font-size: 15px; font-weight: 700; }
+    .ib-card.hidden { background: repeating-linear-gradient(45deg, #24405a, #24405a 6px, #1c3249 6px, #1c3249 12px);
+      color: #f4efe2; border: 1px solid rgba(244,239,226,.35); }
+    .ib-card-total { font-size: 11px; color: #a33; }
+    .ib-total { font-size: 13px; color: #f0d47a; font-weight: 700; }
+    .ib-items { display: flex; flex-direction: column; gap: 4px; align-items: center; color: #d8d2bf; font-size: 12px; }
+    .ib-receipt { color: #f0d47a; background: rgba(0,0,0,.25); padding: 6px 12px; border-radius: 6px; }
+    .ib-receipt-line { font-size: 11px; }
+    .ib-result { color: #f4efe2; font-size: 14px; font-weight: 700;
+      background: rgba(240,212,122,.12); border: 1px solid rgba(240,212,122,.4);
+      border-radius: 999px; padding: 5px 18px; }
+    .ib-controls { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+    .ib-controls .sel { outline: 2px solid #f0d47a; background: rgba(240,212,122,.22); }
+    .ib-offer { font-variant-numeric: tabular-nums; }
+    .ib-wait { color: #9c9582; font-size: 12px; }
+
     .hcard.pickable { cursor: pointer; transition: transform .12s ease, box-shadow .12s ease; }
     .hcard.pickable:hover { transform: translateY(-6px); box-shadow: 0 6px 12px rgba(0,0,0,.55);
       outline: 2px solid rgba(244,239,226,.75); }
@@ -665,8 +709,9 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     : state.game === 'oldmaid' ? T.gamePicker.oldmaidTitle
       : state.game === 'holdem' ? `${T.gamePicker.holdemTitle} · ${T.holdem.blindsLabel(state.blinds?.sb ?? 0, state.blinds?.bb ?? 0)}`
         : state.game === 'hanafuda' ? `${T.gamePicker.hanafudaTitle} · ${T.hanafuda.roundLabel(state.round ?? 0, state.roundsTotal ?? 3)}`
-          : T.roleText.noGame;
-  topbar.append(el('span', 'casino-round', `${gameLabel}${state.game === 'holdem' || state.game === 'hanafuda' ? '' : ` · ${softLabel}`}`));
+          : state.game === 'itemb' ? `${T.itembLobby.title} · ${T.itemb.round(state.round ?? 0)}`
+            : T.roleText.noGame;
+  topbar.append(el('span', 'casino-round', `${gameLabel}${state.game === 'holdem' || state.game === 'hanafuda' || state.game === 'itemb' ? '' : ` · ${softLabel}`}`));
   // 「规则说明」只在对局中提供——大厅还没有游戏,规则无从谈起,不占右上角。
   if (state.game !== null) {
     const rulesBtn = el('button', 'rules-btn', ui.rulesOpen ? T.rulesClose : T.rulesBtn);
@@ -970,14 +1015,15 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     const paused = state.pausedGames ?? [];
 
     /** 打开某游戏:有挂起的未完对局时先弹「继续/重新开始」确认框,否则直接开局。 */
-    function openGame(game: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda', dealer?: 'ai' | 'player'): void {
+    function openGame(game: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb', dealer?: 'ai' | 'player'): void {
       if (!paused.includes(game)) {
         void send(ctx, T, 'newgame', dealer ? { game, dealer } : { game });
         return;
       }
       const title = game === 'blackjack' ? T.gamePicker.blackjackTitle
         : game === 'oldmaid' ? T.gamePicker.oldmaidTitle
-          : game === 'hanafuda' ? T.gamePicker.hanafudaTitle : T.gamePicker.holdemTitle;
+          : game === 'hanafuda' ? T.gamePicker.hanafudaTitle
+            : game === 'itemb' ? T.itembLobby.title : T.gamePicker.holdemTitle;
       const overlay = el('div', 'rules-overlay');
       const card = el('div', 'rules-card');
       card.append(el('h4', undefined, `${title} · ${T.gamePicker.resumeTitle}`));
@@ -1100,6 +1146,31 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     hfCard.append(hfInfo);
     list.append(hfCard);
     lobbyEntries.push({ el: hfCard, kw: T.gamePicker.hanafudaKw });
+
+    // ── 21点道具版卡 ──
+    const ibCard = el('div', 'game-card');
+    const ibRow = el('div', 'cards lobby-cards');
+    for (const t of ['🂡', '🃏', '🎩']) {
+      const mini = el('div', 'ib-mini', t);
+      ibRow.append(mini);
+    }
+    ibCard.append(ibRow);
+    const ibInfo = el('div', 'game-info');
+    const ibName = el('div', 'game-name');
+    ibName.append(el('span', undefined, T.itembLobby.title), el('span', 'game-tag', T.itembLobby.tag));
+    if (paused.includes('itemb')) ibName.append(el('span', 'game-tag paused', T.gamePicker.pausedTag));
+    ibInfo.append(ibName, el('div', 'game-desc', T.itembLobby.desc));
+    const ibChips = state.gameChips?.itemb;
+    if (ibChips) ibInfo.append(el('div', 'game-chips', T.gamePicker.chipsLine(ibChips.ai, ibChips.player)));
+    const ibBtns = el('div', 'btnrow');
+    const ibBtn = el('button', 'primary', T.itembLobby.start);
+    ibBtn.type = 'button';
+    ibBtn.addEventListener('click', () => openGame('itemb'), { signal: ctx.signal });
+    ibBtns.append(ibBtn);
+    ibInfo.append(ibBtns);
+    ibCard.append(ibInfo);
+    list.append(ibCard);
+    lobbyEntries.push({ el: ibCard, kw: T.itembLobby.kw.split(/s+/) });
 
     /** 按当前搜索词显隐卡片;全部被滤掉时给一条空提示。 */
     function applyLobbyFilter(): void {
@@ -1712,6 +1783,161 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     wrap.append(omHistory);
   }
 
+  // ── 21点道具版桌面 ──
+  if (state.game === 'itemb') {
+    const ibTable = el('div', 'ib-table');
+    const bankerText = state.banker === 'ai' ? T.itemb.bankerAi : T.itemb.bankerMe;
+    const head = el('div', 'ib-head');
+    head.append(
+      el('span', 'ib-round', T.itemb.round(state.round ?? 1)),
+      el('span', 'ib-banker', bankerText),
+      el('span', 'ib-bet', T.itemb.baseBet(state.baseBet ?? 0)),
+      el('span', 'ib-pot', T.itemb.pot(state.pot ?? 0)),
+    );
+    if ((state.carryOver ?? 0) > 0) head.append(el('span', 'ib-carry', T.itemb.carry(state.carryOver ?? 0)));
+    ibTable.append(head);
+
+    const cardRow = el('div', 'ib-cards');
+    const sideBlock = (title: string, cards: Array<{ text: string; total: number | null }> | undefined, isMine: boolean) => {
+      const b = el('div', 'ib-side');
+      b.append(el('div', 'ib-side-title', title));
+      const row = el('div', 'ib-card-row');
+      for (const c of cards ?? []) {
+        const ce = el('div', c.text === T.itemb.hidden ? 'ib-card hidden' : 'ib-card');
+        ce.append(el('span', 'ib-card-face', c.text));
+        if (c.total !== null) ce.append(el('span', 'ib-card-total', String(c.total)));
+        row.append(ce);
+      }
+      b.append(row);
+      if (isMine && cards?.length) {
+        const total = cards.reduce((a, c) => a + (c.total ?? 0), 0);
+        b.append(el('div', 'ib-total', String(total)));
+      }
+      return b;
+    };
+    cardRow.append(sideBlock(T.itemb.oppCards, state.ibAiCards, false));
+    cardRow.append(sideBlock(T.itemb.myCards, state.ibPlayerCards, true));
+    ibTable.append(cardRow);
+
+    // 道具陈列:自己可见牌名,对方只见数量
+    const itemRow = el('div', 'ib-items');
+    itemRow.append(el('div', 'ib-item-line', `${T.itemb.items}:${(state.myItems ?? []).length ? state.myItems!.join('、') : T.itemb.noItems}`));
+    itemRow.append(el('div', 'ib-item-line', T.itemb.oppItems(state.oppItemCount ?? 0)));
+    if ((state.privateReceipts ?? []).length) {
+      const receipt = el('div', 'ib-receipt');
+      receipt.append(el('div', 'ib-side-title', T.itemb.receipt));
+      for (const line of state.privateReceipts!) receipt.append(el('div', 'ib-receipt-line', line));
+      itemRow.append(receipt);
+    }
+    ibTable.append(itemRow);
+
+    // 结算结果横幅
+    if (state.lastResult && state.phase !== 'shop' && state.phase !== 'decide') {
+      const r = state.lastResult as any;
+      const banner = el('div', 'ib-result');
+      banner.append(el('span', undefined, r.winner === 'carry'
+        ? T.itemb.carryResult(r.pot)
+        : T.itemb.result(r.winner === 'ai' ? T.me : (T as any).ownerLabel ?? T.ai, r.reason ?? '', r.pot)));
+      ibTable.append(banner);
+    }
+
+    // 玩家操作区:按 waitingFor 显示对应控件
+    const controls = el('div', 'ib-controls');
+    const act = (action: string, extra: Record<string, unknown> = {}) => void send(ctx, T, action, extra);
+    const wf = state.waitingFor;
+    if (wf === 'shop') {
+      const choices = state.offers ?? [];
+      const picked = new Set<string>();
+      for (const o of choices) {
+        const btn = el('button', 'ib-offer', `${o.item}(${o.price})`);
+        btn.type = 'button';
+        btn.addEventListener('click', () => {
+          if (picked.has(o.item)) { picked.delete(o.item); btn.classList.remove('sel'); }
+          else { picked.add(o.item); btn.classList.add('sel'); }
+        }, { signal: ctx.signal });
+        controls.append(btn);
+      }
+      const buy = el('button', 'primary', T.itemb.buy);
+      buy.type = 'button';
+      buy.addEventListener('click', () => act('ib-shop', { ids: [...picked] }), { signal: ctx.signal });
+      const skip = el('button', undefined, T.itemb.skip);
+      skip.type = 'button';
+      skip.addEventListener('click', () => act('ib-shop', { ids: [] }), { signal: ctx.signal });
+      controls.append(buy, skip);
+    } else if (wf === 'decide') {
+      for (const [choice, label] of [['draw', T.itemb.draw], ['stand', T.itemb.stand], ['fold', T.itemb.fold]] as const) {
+        const btn = el('button', choice === 'fold' ? 'danger' : 'primary', label);
+        btn.type = 'button';
+        btn.addEventListener('click', () => act('ib-decide', { choice }), { signal: ctx.signal });
+        controls.append(btn);
+      }
+    } else if (wf === 'item') {
+      const myItems = state.myItems ?? [];
+      const chosen = new Set<number>();
+      for (const [i, item] of myItems.entries()) {
+        const btn = el('button', 'ib-offer', item);
+        btn.type = 'button';
+        btn.addEventListener('click', () => {
+          if (chosen.has(i)) { chosen.delete(i); btn.classList.remove('sel'); }
+          else if (chosen.size < 2) { chosen.add(i); btn.classList.add('sel'); }
+        }, { signal: ctx.signal });
+        controls.append(btn);
+      }
+      const use = el('button', 'primary', T.itemb.useItems);
+      use.type = 'button';
+      use.addEventListener('click', () => act('ib-use', { uses: [...chosen].map((i) => ({ item: myItems[i], cardIndex: 0, ownIndex: 0, targetIndex: 1 })) }), { signal: ctx.signal });
+      controls.append(use);
+      // 满手时提供弃牌
+      if (myItems.length >= 3) {
+        const discard = el('button', undefined, T.itemb.discard);
+        discard.type = 'button';
+        discard.addEventListener('click', () => act('ib-discard', { index: 0 }), { signal: ctx.signal });
+        controls.append(discard);
+      }
+    } else if (wf === 'glue') {
+      for (const [i] of (state.glueChoices ?? []).entries()) {
+        const btn = el('button', 'primary', `${T.itemb.glue} ${i + 1}`);
+        btn.type = 'button';
+        btn.addEventListener('click', () => act('ib-glue', { index: i }), { signal: ctx.signal });
+        controls.append(btn);
+      }
+    } else if (wf === 'raise') {
+      const cap = state.raise?.cap ?? 0;
+      if (cap >= 10) {
+        const raise = el('button', 'primary', `${T.itemb.raise}(${cap})`);
+        raise.type = 'button';
+        raise.addEventListener('click', () => act('ib-raise', { amount: Math.min(cap, state.baseBet ?? cap) }), { signal: ctx.signal });
+        controls.append(raise);
+      }
+      const pass = el('button', undefined, T.itemb.pass);
+      pass.type = 'button';
+      pass.addEventListener('click', () => act('ib-raise', {}), { signal: ctx.signal });
+      controls.append(pass);
+    } else if (wf === 'call') {
+      const call = el('button', 'primary', T.itemb.call);
+      call.type = 'button';
+      call.addEventListener('click', () => act('ib-call', { call: true }), { signal: ctx.signal });
+      const noCall = el('button', undefined, T.itemb.noCall);
+      noCall.type = 'button';
+      noCall.addEventListener('click', () => act('ib-call', { call: false }), { signal: ctx.signal });
+      controls.append(call, noCall);
+    } else if (state.phase === 'over') {
+      const next = el('button', 'primary', T.itemb.nextRound);
+      next.type = 'button';
+      next.addEventListener('click', () => act('ib-next'), { signal: ctx.signal });
+      controls.append(next);
+    } else if (state.phase === 'matchOver') {
+      const again = el('button', 'primary', T.itemb.playAgain);
+      again.type = 'button';
+      again.addEventListener('click', () => act('newgame', { game: 'itemb' }), { signal: ctx.signal });
+      controls.append(again);
+    } else {
+      controls.append(el('span', 'ib-wait', T.itemb.waiting));
+    }
+    ibTable.append(controls);
+    wrap.append(ibTable);
+  }
+
   // ── 花札桌面 ──
   if (state.game === 'hanafuda') {
     // SVG defs 全文档注入一次;面板重渲染不会重复。
@@ -1984,7 +2210,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
 }
 
 /** 规则说明浮层:右上角按钮展开;内容随桌面当前游戏切换,空桌时所有游戏的规则都给(按浏览器语言)。 */
-function buildRules(ctx: WebUiPanelContext, T: PanelText, game: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | null): HTMLElement {
+function buildRules(ctx: WebUiPanelContext, T: PanelText, game: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb' | null): HTMLElement {
   const overlay = el('div', 'rules-overlay');
   const card = el('div', 'rules-card');
   const tpl = document.createElement('template');

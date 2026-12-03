@@ -50,6 +50,11 @@ import { RemoteHanafuda } from './remote-hanafuda.ts';
 import { hanafudaCardName } from './webui/hanafuda-cards.ts';
 import { loadMatches, MATCHES_LIMIT, saveMatches, type MatchRecord } from './matches.ts';
 import {
+  ibNewState, ibNextRound, ibBuy, ibDiscard, ibSkipShop, ibCommitDecision, ibCommitItems,
+  ibPickGlue, ibRaise, ibCall, ibView, ibRaiseCap, ibHandValue, itemDef,
+  ITEM_DEFS, type ItemBlackjackState, type ItemId, type Side as IBSide, type Decision as IBDecision, type ItemUse,
+} from './item-blackjack.ts';
+import {
   formatHand,
   loadTable,
   newSeat,
@@ -240,6 +245,26 @@ export const CASINO_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       properties: {
         action: { type: 'string', enum: ['fold', 'check', 'call', 'bet', 'raise'], description: 'The action to take.' },
         amount: { type: 'number', description: 'For bet: the stake. For raise: the street total to raise to.' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'casino_itemb',
+    description:
+      'Act in the 21-point Item game (itemb): the table shows public items, but your choices are sealed until both sides submit. Actions: "status" (read the table), "rules" (full rulebook), "shop" with ids (buy 1-3 of the displayed items; pass with no ids), "discard" (shed one item by index when you hold 3), "decide" with choice=draw/stand/fold, "use" with uses (0-2 items, sealed), "glue" with index (choose one of two redrawn cards), "raise" with amount (or pass), "call" with call=true/false. Wait for turn events; each cycle resolves only after both sides submit.',
+    tags: ['act', 'read'],
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: ['status', 'rules', 'shop', 'discard', 'decide', 'use', 'glue', 'raise', 'call'], description: 'The action to take.' },
+        ids: { type: 'array', items: { type: 'string' }, description: 'shop: item ids to buy (1-3, or omit to pass).' },
+        index: { type: 'number', description: 'discard: item index; glue: chosen card index (0 or 1).' },
+        choice: { type: 'string', enum: ['draw', 'stand', 'fold'], description: 'decide: draw a card, stand, or fold (fold loses the pot).' },
+        uses: { type: 'array', items: { type: 'object' }, description: 'use: up to 2 item uses, each {item, cardIndex?/ownIndex?/targetIndex?}.' },
+        amount: { type: 'number', description: 'raise: the raise amount (10 to twice the base bet), or omit to pass.' },
+        call: { type: 'boolean', description: 'call: true to call (short stack auto all-in), false to fold to the raise.' },
       },
       required: ['action'],
     },
@@ -1305,7 +1330,7 @@ export class CasinoWorld implements World {
   }
 
   /** 载入某游戏的座位:槽位有就原样续(挂起恢复),全局座位本来就属于它则不动。 */
-  private loadSeatsFor(game: 'blackjack' | 'holdem' | 'hanafuda'): void {
+  private loadSeatsFor(game: 'blackjack' | 'holdem' | 'hanafuda' | 'itemb'): void {
     const state = this.state!;
     if (state.seatsOwner === game) return;
     const slot = state.gameSeats[game];
@@ -1315,7 +1340,7 @@ export class CasinoWorld implements World {
   }
 
   /** 全新开局(第一次打开或重新开始):这个游戏以初始筹码起算,旧槽位丢弃。 */
-  private freshSeatsFor(game: 'blackjack' | 'holdem' | 'hanafuda'): void {
+  private freshSeatsFor(game: 'blackjack' | 'holdem' | 'hanafuda' | 'itemb'): void {
     const state = this.state!;
     if (state.seatsOwner && state.seatsOwner !== game) this.stashSeats();
     delete state.gameSeats[game];
@@ -1325,13 +1350,14 @@ export class CasinoWorld implements World {
   }
 
   /** 挂起的未完对局(面板据此弹「继续/重新开始」;抽鬼牌打完亮结果的与花札整场打完的不算;活动中的不算)。 */
-  private pausedGames(): Array<'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda'> {
+  private pausedGames(): Array<'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb'> {
     const state = this.state!;
-    const paused: Array<'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda'> = [];
+    const paused: Array<'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb'> = [];
     if (state.blackjack && state.game !== 'blackjack') paused.push('blackjack');
     if (state.oldmaid && !state.oldmaid.winner && state.game !== 'oldmaid') paused.push('oldmaid');
     if (state.holdem && state.game !== 'holdem') paused.push('holdem');
     if (state.hanafuda && !state.hanafuda.matchOver && state.game !== 'hanafuda') paused.push('hanafuda');
+    if (state.itemBlackjack && state.itemBlackjack.phase !== 'matchOver' && state.game !== 'itemb') paused.push('itemb');
     return paused;
   }
 
@@ -1360,6 +1386,11 @@ export class CasinoWorld implements World {
         this.notifyHoldemTurn();
       }
     }
+    if (state.game === 'itemb' && state.itemBlackjack) {
+      // 道具版没有异步中段:停在哪一步就按那一步叫 AI(若 AI 还没提交)。
+      await this.itembAutoPlay();
+    }
+
     if (state.game === 'hanafuda' && state.hanafuda) {
       // 花札没有异步中段:停在 AI 的打牌或决策回合则叫它。
       const h = state.hanafuda;
@@ -1374,7 +1405,7 @@ export class CasinoWorld implements World {
    * 「重新开始」前的结算归档:未完对局作废(settle 模型下未划账的注额不动,
    * 筹码不清零),按筹码把这场记进场次档案,只清该游戏的进度——其他游戏互不干涉。
    */
-  private archiveSession(game: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda'): void {
+  private archiveSession(game: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb'): void {
     const mt = this.mt();
     const state = this.state!;
     const bj = state.blackjack;
@@ -1384,11 +1415,12 @@ export class CasinoWorld implements World {
     const played = game === 'blackjack' && bj ? Math.max(0, bj.round - 1)
       : game === 'holdem' && hm ? Math.max(0, hm.round - 1)
         : game === 'hanafuda' && hf ? Math.max(0, hf.round - 1)
-          : game === 'oldmaid' && om ? om.score.ai + om.score.player : 0;
+          : game === 'oldmaid' && om ? om.score.ai + om.score.player
+          : game === 'itemb' && this.state?.itemBlackjack ? Math.max(0, this.state.itemBlackjack.round - 1) : 0;
     // 筹码按游戏分开:归档用这个游戏自己的座位(全局座位可能属于另一个游戏)。
     const seats = state.seatsOwner === game
       ? { ai: state.ai, player: state.player }
-      : (game !== 'oldmaid' ? state.gameSeats[game] : undefined);
+      : (game !== 'oldmaid' ? state.gameSeats[game as 'blackjack' | 'holdem' | 'hanafuda' | 'itemb'] : undefined);
     const aiChips = seats?.ai.chips ?? state.ai.chips;
     const playerChips = seats?.player.chips ?? state.player.chips;
     const winner: MatchRecord['winner'] = game === 'oldmaid' && om
@@ -1431,7 +1463,159 @@ export class CasinoWorld implements World {
     if (name === 'oldmaid_draw') return await this.toolOldMaidDraw();
     if (name === 'holdem_act') return await this.toolHoldemAct(args);
     if (name === 'hanafuda_act') return await this.toolHanafudaAct(args);
+    if (name === 'casino_itemb') return await this.toolItemb(args);
     return `Unknown tool ${name}.`;
+  }
+
+  /** 21点道具版:当前对局状态文本(casino_itemb status / casino_table status 分支复用)。 */
+  private itembStatusText(ib: ItemBlackjackState): string {
+    const mt = this.mt();
+    const view = ibView(ib, 'ai');
+    const banker = view.banker === 'ai' ? mt.dealerRole : mt.playerRole;
+    const myCards = view.aiCards.map((c) => c.text + (c.total !== null ? '(' + c.total + ')' : '')).join(' ');
+    const oppCards = view.playerCards.map((c) => c.text).join(' ');
+    const myItems = view.myItems.length ? view.myItems.map((id) => itemDef(id).name).join('、') : '无';
+    const lines = [
+      mt.statusGameItemb + ' ' + mt.itembStatusHead(view.round, banker, view.baseBet, view.pot),
+      mt.itembStatusChips(view.aiChips, view.playerChips),
+      mt.itembStatusCards(myCards, oppCards),
+      mt.itembStatusItems(myItems, view.oppItemCount),
+    ];
+    if (view.offers.length) lines.push('在售:' + view.offers.map((o) => itemDef(o.item).name + '(' + o.price + ')').join('、'));
+    if (view.privateReceipts.length) lines.push(...view.privateReceipts);
+    lines.push(view.waitingFor ? mt.itembStatusTurn : mt.itembStatusWait);
+    return lines.join('\n');
+  }
+
+  /** casino_itemb 工具实现。 */
+  private async toolItemb(args: Record<string, unknown>): Promise<string> {
+    const mt = this.mt();
+    const state = this.state!;
+    const action = String(args.action ?? '');
+    if (action === 'rules') return mt.rulesItemb;
+    if (state.game !== 'itemb' || !state.itemBlackjack) return mt.noGameYet;
+    const ib = state.itemBlackjack;
+    if (action === 'status') return this.itembStatusText(ib);
+    const rng = this.opts.rng ?? Math.random;
+    const now = new Date().toISOString();
+    let err: string | null = null;
+    switch (action) {
+      case 'shop': {
+        const ids = Array.isArray(args.ids) ? (args.ids as string[]).filter((x): x is ItemId => ITEM_DEFS.some((d) => d.id === x)) : [];
+        err = ids.length ? ibBuy(ib, 'ai', ids) : ibSkipShop(ib);
+        if (!err) err = mt.itembBuyOk(ids.map((id) => itemDef(id).name).join('、') || '不买', ids.reduce((a, id) => a + itemDef(id).price, 0));
+        break;
+      }
+      case 'discard':
+        err = ibDiscard(ib, 'ai', Math.floor(Number(args.index ?? -1)));
+        if (!err) err = mt.itembDiscardOk('一件道具');
+        break;
+      case 'decide':
+        err = ibCommitDecision(ib, 'ai', String(args.choice ?? '') as IBDecision, rng, now);
+        if (!err) err = mt.itembCommitOk('决策');
+        break;
+      case 'use':
+        err = ibCommitItems(ib, 'ai', Array.isArray(args.uses) ? (args.uses as ItemUse[]) : [], rng, now);
+        if (!err) err = mt.itembCommitOk('道具');
+        break;
+      case 'glue':
+        err = ibPickGlue(ib, 'ai', Math.floor(Number(args.index ?? -1)));
+        break;
+      case 'raise':
+        err = ibRaise(ib, 'ai', (args.amount === undefined || args.amount === null) ? null : Math.floor(Number(args.amount)), rng, now);
+        if (!err) err = mt.itembCommitOk('加注');
+        break;
+      case 'call':
+        err = ibCall(ib, 'ai', args.call === true, rng, now);
+        break;
+      default:
+        return mt.unknownAction(action, 'status/rules/shop/discard/decide/use/glue/raise/call');
+    }
+    this.save();
+    this.broadcast();
+    await this.itembAutoPlay();
+    if (err) return err;
+    return this.itembStatusText(ib);
+  }
+
+  /** 道具版:结算通报事件 + 推进 AI 到下一步(AI 的每一段自动决策)。 */
+  private async itembAfterSettle(result: ItemBlackjackState['lastResult']): Promise<void> {
+    if (!result) return;
+    const mt = this.mt();
+    if (result.winner === 'carry') this.pushItembEvent(mt.itembCarry(result.pot));
+    else {
+      const winnerText = result.winner === 'ai' ? mt.dealerRole : mt.playerRole;
+      this.pushItembEvent(mt.itembResult(winnerText, result.reason, result.pot, this.state!.ai.chips, this.state!.player.chips));
+    }
+    if (this.state!.itemBlackjack?.phase === 'matchOver') {
+      const winner = this.state!.ai.chips <= 0 ? mt.playerRole : mt.dealerRole;
+      this.pushItembEvent(mt.itembMatchOver(winner));
+    }
+  }
+
+  private pushItembEvent(text: string): void {
+    void this.host?.pushEvent({ type: 'itemb.result', text, origin: 'internal', trigger: 'debounce' } as any);
+  }
+
+  /** AI 自动决策:只要轮到 AI 提交,就按简单启发式走完(玩家侧由面板/工具驱动)。 */
+  private async itembAutoPlay(): Promise<void> {
+    const ib = this.state?.itemBlackjack;
+    if (!ib || this.state?.game !== 'itemb') return;
+    const rng = this.opts.rng ?? Math.random;
+    const now = new Date().toISOString();
+    let guard = 0;
+    while (guard++ < 40) {
+      const view = ibView(ib, 'ai');
+      if (!view.waitingFor) return;
+      switch (view.waitingFor) {
+        case 'shop': {
+          // 买得起就买最贵的一件;买不起就跳过。
+          const affordable = view.offers.filter((o) => o.price <= ib.ai.chips && ib.ai.items.length < 3);
+          const pick = affordable.sort((a, b) => b.price - a.price)[0];
+          ibBuy(ib, 'ai', pick ? [pick.item] : []);
+          if (!pick) ibSkipShop(ib);
+          break;
+        }
+        case 'decide': {
+          // 简单策略:点数 <17 抽牌,否则停;绝不弃牌(除非筹码极低且面对大注)。
+          const total = ibHandValue(ib.ai.cards).total;
+          const choice = total < 17 ? 'draw' : 'stand';
+          const before = ib.lastResult;
+          ibCommitDecision(ib, 'ai', choice, rng, now);
+          if (ib.lastResult !== before) await this.itembAfterSettle(ib.lastResult);
+          break;
+        }
+        case 'item': {
+          // 有刮刮乐/大乐透就用(白拿筹码),有迷雾且本次抽牌就盖,其余留着。
+          const wants = ib.ai.items.filter((id) => id === 'scratch' || id === 'lottery' || (id === 'fog' && ib.drewBy.ai));
+          const uses = wants.slice(0, 2).map((item) => ({ item, cardIndex: 0, ownIndex: 0, targetIndex: 1 }));
+          ibCommitItems(ib, 'ai', uses, rng, now);
+          break;
+        }
+        case 'glue':
+          // 引擎已对 AI 自动选过;若还停在 glue,选点数大的一张。
+          ibPickGlue(ib, 'ai', 0);
+          break;
+        case 'raise': {
+          // 底注的 1 倍加注;筹码不足 10 则放弃。
+          const cap = ibRaiseCap(ib, 'ai');
+          if (cap >= 10) ibRaise(ib, 'ai', Math.min(cap, ib.baseBet), rng, now);
+          else ibRaise(ib, 'ai', null, rng, now);
+          break;
+        }
+        case 'call': {
+          // 点数 ≤18 跟注,否则不跟(筹码够就稳跟)。
+          const total = ibHandValue(ib.ai.cards).total;
+          const before = ib.lastResult;
+          ibCall(ib, 'ai', total <= 18 || ib.ai.chips <= ib.raise.amount, rng, now);
+          if (ib.lastResult !== before) await this.itembAfterSettle(ib.lastResult);
+          break;
+        }
+        default: return;
+      }
+      this.save();
+      this.broadcast();
+    }
   }
 
   private toolTable(args: Record<string, unknown>): string {
@@ -1444,6 +1628,7 @@ export class CasinoWorld implements World {
       if (want === 'oldmaid') return mt.rulesOldMaid;
       if (want === 'holdem') return mt.rulesHoldem(this.opts.cfg.maxBet, this.opts.cfg.holdemBlind);
       if (want === 'hanafuda') return mt.rulesHanafuda;
+      if (want === 'itemb') return mt.rulesItemb;
       if (want === 'blackjack') return mt.rulesBlackjackBrief;
       return mt.rulesNoGameOnTable;
     }
@@ -1484,6 +1669,11 @@ export class CasinoWorld implements World {
         );
         out.push(mt.hanafudaHistoryTitle(lines.length), ...lines);
       }
+      if (state.itemBlackjack && state.itemBlackjack.history.length) {
+        const lines = state.itemBlackjack.history.slice(0, limit).map((r, i) =>
+          `${i}. 第 ${r.round} 局:${r.winner === 'ai' ? mt.matchYouWin : r.winner === 'player' ? mt.matchOwnerWins : r.winner === 'carry' ? '滚存' : '?'} — ${r.reason},池 ${r.pot}。`);
+        out.push(`最近 ${lines.length} 局21点道具版:`, ...lines);
+      }
       return out.length ? out.join('\n') : mt.noHistoryYet;
     }
     if (state.game === null) {
@@ -1502,6 +1692,7 @@ export class CasinoWorld implements World {
     if (state.game === 'hanafuda') {
       return this.toolHanafudaStatus(mt, state.hanafuda!);
     }
+    if (state.game === 'itemb' && state.itemBlackjack) return this.itembStatusText(state.itemBlackjack);
     return this.toolHoldemStatus(mt, state.holdem!);
   }
 
@@ -3583,10 +3774,10 @@ export class CasinoWorld implements World {
     }
     if (action === 'newgame') {
       const game = String(arg.game ?? '');
-      if (game !== 'blackjack' && game !== 'oldmaid' && game !== 'holdem' && game !== 'hanafuda') throw new Error(mt.errNewgameKind);
+      if (game !== 'blackjack' && game !== 'oldmaid' && game !== 'holdem' && game !== 'hanafuda' && game !== 'itemb') throw new Error(mt.errNewgameKind);
       if (state.game !== null) throw new Error(mt.handNotFinished);
       // 该游戏有挂起的未完对局(面板弹框里主人选了「重新开始」):先作废归档再开新局。
-      if (this.pausedGames().includes(game as 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda')) this.archiveSession(game as 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda');
+      if (this.pausedGames().includes(game as 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb')) this.archiveSession(game as 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb');
       if (game === 'blackjack') {
         const dealer = String(arg.dealer ?? '');
         if (dealer !== 'ai' && dealer !== 'player') throw new Error(mt.errNewgameDealerArg);
@@ -3608,24 +3799,35 @@ export class CasinoWorld implements World {
         this.startHanafuda();
         return this.snapshot();
       }
+      if (game === 'itemb') {
+        this.freshSeatsFor('itemb');
+        const rng = this.opts.rng ?? Math.random;
+        state.itemBlackjack = ibNewState(this.opts.cfg.startChips, rng);
+        state.game = 'itemb';
+        this.save();
+        this.broadcast();
+        await this.itembAutoPlay();
+        return this.snapshot();
+      }
       this.startOldMaid();
       return this.snapshot();
     }
     if (action === 'resume') {
       // 面板弹框「继续上一局」:把挂起的对局重新设为活动,恢复到离开时的样子。
       const game = String(arg.game ?? '');
-      if (game !== 'blackjack' && game !== 'oldmaid' && game !== 'holdem' && game !== 'hanafuda') throw new Error(mt.errNewgameKind);
+      if (game !== 'blackjack' && game !== 'oldmaid' && game !== 'holdem' && game !== 'hanafuda' && game !== 'itemb') throw new Error(mt.errNewgameKind);
       if (state.game !== null) throw new Error(mt.handNotFinished);
       const paused: Record<string, unknown | null> = {
         blackjack: state.blackjack,
         oldmaid: state.oldmaid && !state.oldmaid.winner ? state.oldmaid : null,
         holdem: state.holdem,
         hanafuda: state.hanafuda && !state.hanafuda.matchOver ? state.hanafuda : null,
+        itemb: state.itemBlackjack && state.itemBlackjack.phase !== 'matchOver' ? state.itemBlackjack : null,
       };
       if (!paused[game]) throw new Error(mt.errNothingToResume);
       state.game = game as TableState['game'];
       // 筹码按游戏分开:换回这个游戏的座位(原样续,不清不变)。
-      if (game === 'blackjack' || game === 'holdem' || game === 'hanafuda') this.loadSeatsFor(game);
+      if (game === 'blackjack' || game === 'holdem' || game === 'hanafuda' || game === 'itemb') this.loadSeatsFor(game as 'blackjack' | 'holdem' | 'hanafuda' | 'itemb');
       this.save();
       this.broadcast();
       await this.resumeActiveGame();
@@ -3657,7 +3859,7 @@ export class CasinoWorld implements World {
       const leaving = state.game;
       state.game = null;
       // 离开前把当前座位存回所属游戏的槽位(筹码保持离开时的样子)。
-      if (leaving === 'blackjack' || leaving === 'holdem' || leaving === 'hanafuda') {
+      if (leaving === 'blackjack' || leaving === 'holdem' || leaving === 'hanafuda' || leaving === 'itemb') {
         state.seatsOwner = leaving;
         this.stashSeats();
       }
@@ -3690,6 +3892,10 @@ export class CasinoWorld implements World {
         this.notifyInsuranceTurn();
         return this.snapshot();
       }
+      if (state.game === 'itemb' && state.itemBlackjack) {
+        void this.itembAutoPlay();
+        return this.snapshot();
+      }
       if (state.game === 'holdem' && state.holdem && !state.holdem.winner && state.holdem.toAct === 'ai' && state.holdem.phase !== 'runout' && state.holdem.phase !== 'idle') {
         this.notifyHoldemTurn();
         return this.snapshot();
@@ -3701,6 +3907,40 @@ export class CasinoWorld implements World {
       // 德州面板动作(先于 21 点分支判断,两边都有 bet;bet/raise 带 amount)。
       const result = await this.holdemAction('player', action === 'bet' || action === 'raise' ? { action, amount: arg.amount } : { action });
       if (!result.ok) throw new Error(result.text);
+      return this.snapshot();
+    }
+    // ── 21点道具版玩家面板动作 ──
+    const ITEMB_ACTIONS = ['ib-shop', 'ib-discard', 'ib-decide', 'ib-use', 'ib-glue', 'ib-raise', 'ib-call', 'ib-next'];
+    if (ITEMB_ACTIONS.includes(action)) {
+      if (state.game !== 'itemb' || !state.itemBlackjack) throw new Error(mt.errWrongGame);
+      const ib = state.itemBlackjack;
+      const rng = this.opts.rng ?? Math.random;
+      const now = new Date().toISOString();
+      let err: string | null = null;
+      if (action === 'ib-shop') {
+        const ids = Array.isArray(arg.ids) ? (arg.ids as string[]).filter((x): x is ItemId => ITEM_DEFS.some((d) => d.id === x)) : [];
+        err = ids.length ? ibBuy(ib, 'player', ids) : ibSkipShop(ib);
+      } else if (action === 'ib-discard') {
+        err = ibDiscard(ib, 'player', Math.floor(Number(arg.index ?? -1)));
+      } else if (action === 'ib-decide') {
+        err = ibCommitDecision(ib, 'player', String(arg.choice ?? '') as IBDecision, rng, now);
+      } else if (action === 'ib-use') {
+        err = ibCommitItems(ib, 'player', Array.isArray(arg.uses) ? (arg.uses as ItemUse[]) : [], rng, now);
+      } else if (action === 'ib-glue') {
+        err = ibPickGlue(ib, 'player', Math.floor(Number(arg.index ?? -1)));
+      } else if (action === 'ib-raise') {
+        err = ibRaise(ib, 'player', (arg.amount === undefined || arg.amount === null) ? null : Math.floor(Number(arg.amount)), rng, now);
+      } else if (action === 'ib-call') {
+        err = ibCall(ib, 'player', arg.call === true, rng, now);
+      } else if (action === 'ib-next') {
+        err = ibNextRound(ib, rng, now) ? null : '现在不能进入下一局。';
+      }
+      if (err) throw new Error(err);
+      const before = ib.lastResult;
+      this.save();
+      this.broadcast();
+      await this.itembAutoPlay();
+      if (ib.lastResult && ib.lastResult !== before) await this.itembAfterSettle(ib.lastResult);
       return this.snapshot();
     }
     if (action === 'deal') {
@@ -3811,6 +4051,7 @@ export class CasinoWorld implements World {
         blackjack: state.gameSeats.blackjack && { ai: state.gameSeats.blackjack.ai.chips, player: state.gameSeats.blackjack.player.chips },
         holdem: state.gameSeats.holdem && { ai: state.gameSeats.holdem.ai.chips, player: state.gameSeats.holdem.player.chips },
         hanafuda: state.gameSeats.hanafuda && { ai: state.gameSeats.hanafuda.ai.chips, player: state.gameSeats.hanafuda.player.chips },
+        itemb: state.gameSeats.itemb && { ai: state.gameSeats.itemb.ai.chips, player: state.gameSeats.itemb.player.chips },
       },
       ai: seatView(state.ai),
       player: seatView(state.player),
@@ -3905,6 +4146,35 @@ export class CasinoWorld implements World {
         playerAllIn: h.player.allIn,
         lastHoldem: h.history[0] ?? null,
         holdemHistory: h.history.slice(0, 10),
+      };
+    }
+    if (state.game === 'itemb' && state.itemBlackjack) {
+      const ib = state.itemBlackjack;
+      const pv = ibView(ib, 'player');
+      return {
+        ...base,
+        game: 'itemb',
+        round: pv.round,
+        phase: pv.phase,
+        banker: pv.banker,
+        baseBet: pv.baseBet,
+        pot: pv.pot,
+        carryOver: pv.carryOver,
+        revealed: pv.revealed,
+        aiChips: pv.aiChips,
+        playerChips: pv.playerChips,
+        aiCards: pv.aiCards,
+        playerCards: pv.playerCards,
+        myItems: pv.myItems,
+        oppItemCount: pv.oppItemCount,
+        offers: pv.offers,
+        glueChoices: pv.glueChoices,
+        raise: pv.raise,
+        waitingFor: pv.waitingFor,
+        lastResult: pv.lastResult,
+        history: pv.history,
+        publicLog: pv.publicLog,
+        privateReceipts: pv.privateReceipts,
       };
     }
     if (state.game === 'hanafuda' && state.hanafuda) {
