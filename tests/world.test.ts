@@ -8,7 +8,8 @@ import { bestPokerHand, comparePokerHands } from '../src/cards.ts';
 import { CASINO } from '../src/definition.ts';
 import { CasinoWorld } from '../src/world.ts';
 import { CASINO_DEFAULTS, type CasinoConfigSection } from '../src/config.ts';
-import { loadTable, newHoldemState, newSeat, type BlackjackState, type HoldemState, type OldMaidState, type TableState } from '../src/table.ts';
+import { newHoldemState, newSeat, type BlackjackState, type HoldemState, type OldMaidState, type TableState } from '../src/table.ts';
+import { loadTable } from '../src/table-store.ts';
 import type { Card } from '../src/cards.ts';
 import { FakeHost } from './helpers/fake-host.ts';
 

@@ -69,7 +69,7 @@ const final = await invoke('state', []);
 const resultEvents = events.filter((e) => e.type === 'itemb.result');
 const turnEvents = events.filter((e) => e.type === 'itemb.turn');
 results = resultEvents.length;
-rounds = final.history?.length ?? rounds;
+rounds = final.itembHistory?.length ?? rounds;
 
 // 断言不变量
 assert.ok(steps < MAX_STEPS, `应在 ${MAX_STEPS} 步内结束整场(实际停在 phase=${final.phase})`);

@@ -7,6 +7,22 @@ import type { Card } from './cards.ts';
 /** 花札牌:在扑克牌上补 id——同月可有 2~3 张粕(同点同花色),用 id 区分。 */
 export type HanaCard = Card & { id: number };
 
+/** 48 张花札的中文名;服务端回执与 WebUI 共用,放在领域模块避免服务端依赖面板美术。 */
+const HANAFUDA_KIND_KASU = 2;
+const HANAFUDA_KIND_TAN = 3;
+const HANAFUDA_NAMES: Record<string, string> = {
+  '1-0': '松上鹤', '3-0': '樱上幕', '8-0': '芒上月', '11-0': '柳间雨', '12-0': '桐上凤凰',
+  '2-1': '梅上莺', '4-1': '藤上杜鹃', '5-1': '菖蒲八桥', '6-1': '牡丹蝶', '7-1': '萩上猪', '8-1': '芒上雁', '9-1': '菊上杯', '10-1': '红叶鹿', '11-1': '柳上燕',
+  '1-3': '松赤短', '2-3': '梅赤短', '3-3': '樱赤短', '4-3': '藤短册', '5-3': '菖蒲短册', '6-3': '牡丹青短', '7-3': '萩短册', '9-3': '菊青短', '10-3': '红叶青短', '11-3': '柳短册',
+};
+
+/** 牌名;粕/短册无专名时回退为月份 + 类别。 */
+export function hanafudaCardName(rank: number, suit: number): string {
+  return HANAFUDA_NAMES[rank + '-' + suit] ?? (MONTH_NAMES[rank - 1] ?? '') + (suit === HANAFUDA_KIND_KASU ? '粕' : suit === HANAFUDA_KIND_TAN ? '短册' : '');
+}
+
+const MONTH_NAMES = ['', '松', '梅', '樱', '藤', '菖蒲', '牡丹', '萩', '芒', '菊', '红叶', '柳', '桐'];
+
 export const HANAFUDA_LIGHT = 0; // ♠ 光(松鹤/樱幕/芒月/柳雨/桐凰)
 export const HANAFUDA_TANE = 1; // ♥ 种(动物/器物)
 export const HANAFUDA_KASU = 2; // ♣ 粕(纯植物)

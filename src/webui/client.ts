@@ -7,174 +7,10 @@ import type { WebUiPanelContext } from 'cortico/web/shared/client-panel.ts';
 import cardFaceUrl from './assets/card-face.jpg';
 import cardBackUrl from './assets/card-back.jpg';
 import { panelText, type PanelText } from './strings.ts';
+import { buildRules, buildYaku } from './rules.ts';
 import { HANAFUDA_SVG_DEFS, hanafudaCardSvg, hanafudaCardLabel } from './hanafuda-cards.ts';
 
-interface SeatView {
-  chips: number;
-  wins: number;
-  losses: number;
-  pushes: number;
-  net: number;
-  bankruptcies: number;
-}
-
-interface HandView {
-  cards: string[];
-  total: number | null;
-  bet: number;
-  doubled: boolean;
-  outcome: string | null;
-  active: boolean;
-}
-
-interface HandRecordView {
-  dealer: 'ai' | 'player';
-  round: number;
-  bet: number;
-  hands: Array<{ cards: string[]; bet: number; outcome: string }>;
-  dealerCards: string[];
-  insurance: number;
-  insuranceWon: boolean;
-  delta: number;
-  surrendered: boolean;
-  at: string;
-}
-
-interface MatchView {
-  at: string;
-  rounds: number;
-  aiChips: number;
-  playerChips: number;
-  aiNet: number;
-  playerNet: number;
-  winner: 'ai' | 'player' | 'tie';
-}
-
-interface Snapshot {
-  version: number;
-  spectate?: boolean;
-  game: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb' | null;
-  /** 有未完对局的游戏(打开时面板弹「继续/重新开始」)。 */
-  pausedGames?: Array<'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb'>;
-  /** 各游戏自己的筹码(筹码按游戏分开计)。 */
-  gameChips?: Partial<Record<'blackjack' | 'holdem' | 'hanafuda' | 'itemb', { ai: number; player: number }>>;
-  ai: SeatView;
-  player: SeatView;
-  minBet: number;
-  maxBet: number;
-  startChips: number;
-  dealerHitsSoft17: boolean;
-  /** 花札役分的流派值(役种表浮层用;按部署配置现算)。 */
-  hanafudaScores?: { five: number; four: number; three: number };
-  matches: MatchView[];
-  // ── 21 点(game==='blackjack') ──
-  /** 21 点 betting/insurance/playerActing;德州 preflop…;花札 playHand/decide/over。 */
-  phase?: string;
-  round?: number;
-  aiRole?: 'dealer' | 'player';
-  bet?: number;
-  insurance?: number;
-  holeRevealed?: boolean;
-  dealerActing?: boolean;
-  hands?: HandView[];
-  activeHand?: number;
-  dealerCards?: string[];
-  dealerVisibleTotal?: number | null;
-  dealerTotal?: number | null;
-  holeCount?: number;
-  lastResult?: HandRecordView | null;
-  history?: HandRecordView[];
-  // ── 抽鬼牌(game==='oldmaid' 或刚结束) ──
-  turnOwner?: 'ai' | 'player';
-  winner?: 'ai' | 'player' | null;
-  playerCards?: string[];
-  playerHandCount?: number;
-  aiHandCount?: number;
-  discardPairs?: number;
-  lastDiscards?: string[][];
-  score?: { ai: number; player: number };
-  /** 「再来一局」计数(牌动画 key 用)。 */
-  oldmaidPlays?: number;
-  /** 终局才亮:开局藏起来的那张牌(进行中不下发)。 */
-  hiddenCard?: string | null;
-  oldmaidHistory?: Array<{ at: string; draws: number; discardPairs: number; hidden?: string; winner: string }>;
-  // ── 德州扑克(game==='holdem') ──
-  button?: 'ai' | 'player';
-  toAct?: 'ai' | 'player' | null;
-  revealHole?: boolean;
-  byFold?: boolean;
-  blinds?: { sb: number; bb: number };
-  streetCap?: number;
-  currentBet?: number;
-  minRaise?: number;
-  pot?: number;
-  community?: string[];
-  aiCards?: string[] | null;
-  aiHoleCount?: number;
-  aiCommitted?: number;
-  playerCommitted?: number;
-  aiFolded?: boolean;
-  playerFolded?: boolean;
-  aiAllIn?: boolean;
-  playerAllIn?: boolean;
-  lastHoldem?: HoldemRecordView | null;
-  holdemHistory?: HoldemRecordView[];
-  // ── 花札(game==='hanafuda') ──
-  roundsTotal?: number;
-  matchOver?: boolean;
-  finalWinner?: 'ai' | 'player' | 'draw' | null;
-  fieldCards?: Array<{ r: number; s: number; id: number }>;
-  /** 花札玩家的手牌(名与抽鬼牌的 playerCards 文本数组区分开)。 */
-  handCards?: Array<{ r: number; s: number; id: number }>;
-  deckCount?: number;
-  aiCollect?: HanafudaCollectView;
-  playerCollect?: HanafudaCollectView;
-  aiScore?: number;
-  playerScore?: number;
-  matchScores?: { ai: number; player: number };
-  aiKoikoi?: boolean;
-  playerKoikoi?: boolean;
-  pickOwner?: 'ai' | 'player' | null;
-  newYaku?: string[];
-  hanafudaHistory?: Array<{ at: string; round: number; winner: string; aiScore: number; playerScore: number }>;
-  // ── 21点道具版(game==='itemb') ──
-  banker?: 'ai' | 'player';
-  baseBet?: number;
-  carryOver?: number;
-  revealed?: boolean;
-  ibAiCards?: Array<{ text: string; total: number | null }>;
-  ibPlayerCards?: Array<{ text: string; total: number | null }>;
-  myItems?: string[];
-  oppItemCount?: number;
-  offers?: Array<{ item: string; price: number }>;
-  glueChoices?: Array<{ rank: number; suit: number; value?: number }> | null;
-  raise?: { raiser: 'ai' | 'player' | null; amount: number; cap: number };
-  waitingFor?: 'decide' | 'item' | 'glue' | 'raise' | 'call' | 'shop' | null;
-  publicLog?: string[];
-  privateReceipts?: string[];
-  itembHistory?: Array<{ round: number; winner: string; reason: string; pot: number }>;
-}
-
-interface HanafudaCollectView {
-  light: string[];
-  tane: string[];
-  tan: string[];
-  kasu: string[];
-}
-
-interface HoldemRecordView {
-  at: string;
-  round: number;
-  winner: 'ai' | 'player' | 'split';
-  by: 'fold' | 'showdown';
-  pot: number;
-  delta: number;
-  board: string[];
-  playerHole: string[];
-  aiHole: string[];
-  aiMade?: string;
-  playerMade?: string;
-}
+import type { SeatView, HanafudaCollectView, PanelSnapshot as Snapshot } from '../panel-types.ts';
 
 const SUIT_TONE: Record<string, string> = { '♠': 'idx-black', '♣': 'idx-black', '♥': 'idx-red', '♦': 'idx-red' };
 
@@ -1515,10 +1351,11 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     const last = he.lastHoldem;
     if (he.winner && last) {
       const playerDelta = -last.delta;
+      const winner = he.winner === 'split' ? 'split' : he.winner === 'ai' ? 'ai' : 'player';
       const banner = el('div', `banner ${playerDelta > 0 ? 'win' : playerDelta < 0 ? 'lose' : 'push'}`);
       const pill = outcomePill(T, playerDelta > 0 ? 'win' : playerDelta < 0 ? 'lose' : 'push');
       const madeText = last.by === 'showdown' ? T.holdem.madeLine(last.aiMade ?? '', last.playerMade ?? '') : T.holdem.foldLine;
-      banner.append(pill, el('span', 'banner-text', `${T.holdem.winnerBanner(he.winner, last.pot)} · ${madeText}`),
+      banner.append(pill, el('span', 'banner-text', `${T.holdem.winnerBanner(winner, last.pot)} · ${madeText}`),
         el('span', `delta ${playerDelta >= 0 ? 'up' : 'down'}`, `${playerDelta >= 0 ? '+' : ''}${playerDelta}`));
       bannerBox.append(banner);
     }
@@ -1832,12 +1669,12 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     ibTable.append(itemRow);
 
     // 结算结果横幅
-    if (state.lastResult && state.phase !== 'shop' && state.phase !== 'decide') {
-      const r = state.lastResult as any;
+    if (state.itembLastResult && state.phase !== 'shop' && state.phase !== 'decide') {
+      const r = state.itembLastResult;
       const banner = el('div', 'ib-result');
       banner.append(el('span', undefined, r.winner === 'carry'
         ? T.itemb.carryResult(r.pot)
-        : T.itemb.result(r.winner === 'ai' ? T.me : (T as any).ownerLabel ?? T.ai, r.reason ?? '', r.pot)));
+        : T.itemb.result(r.winner === 'ai' ? T.me : T.ai, r.reason, r.pot)));
       ibTable.append(banner);
     }
 
@@ -2190,7 +2027,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
   if (state.game === null) ui.rulesOpen = false;
   if (state.game === null || state.game !== 'hanafuda') ui.yakuOpen = false;
   if (ui.rulesOpen) {
-    wrap.append(buildRules(ctx, T, state.game));
+    wrap.append(buildRules(ctx, T, state.game, () => { ui.rulesOpen = false; if (current) render(ctx, current); }));
     bindEsc(() => {
       ui.rulesOpen = false;
       if (current) render(ctx, current);
@@ -2198,7 +2035,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
   }
   // ── 花札役种表浮层(与规则浮层互斥;Esc 可关) ──
   if (ui.yakuOpen && state.game === 'hanafuda') {
-    wrap.append(buildYaku(ctx, T, state.hanafudaScores));
+    wrap.append(buildYaku(ctx, T, state.hanafudaScores, () => { ui.yakuOpen = false; if (current) render(ctx, current); }));
     bindEsc(() => {
       ui.yakuOpen = false;
       if (current) render(ctx, current);
@@ -2210,101 +2047,6 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
 }
 
 /** 规则说明浮层:右上角按钮展开;内容随桌面当前游戏切换,空桌时所有游戏的规则都给(按浏览器语言)。 */
-function buildRules(ctx: WebUiPanelContext, T: PanelText, game: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb' | null): HTMLElement {
-  const overlay = el('div', 'rules-overlay');
-  const card = el('div', 'rules-card');
-  const tpl = document.createElement('template');
-  tpl.innerHTML = game === 'oldmaid'
-    ? T.rulesOldmaidHtml
-    : game === 'holdem'
-      ? T.rulesHoldemHtml
-      : game === 'hanafuda'
-        ? T.rulesHanafudaHtml
-        : game === 'blackjack'
-      ? T.rulesBlackjackHtml
-      : `${T.rulesBlackjackHtml}\n${T.rulesOldmaidHtml}\n${T.rulesHoldemHtml}\n${T.rulesHanafudaHtml}`;
-  card.append(tpl.content.cloneNode(true));
-  const close = el('button', 'rules-close', T.rulesCloseBtn);
-  close.type = 'button';
-  close.addEventListener('click', () => {
-    ui.rulesOpen = false;
-    if (current) render(ctx, current);
-  }, { signal: ctx.signal });
-  card.append(close);
-  overlay.append(card);
-  return overlay;
-}
-
-/** 花札役种表(图文对照):组成牌用 SVG 牌面小图;光系分值随部署配置(fudawiki/Nintendo)显示。 */
-function buildYaku(ctx: WebUiPanelContext, T: PanelText, scores?: { five: number; four: number; three: number }): HTMLElement {
-  const overlay = el('div', 'rules-overlay');
-  const card = el('div', 'rules-card yaku-card');
-  card.append(el('h4', undefined, T.yakuTitle));
-  card.append(el('p', 'yaku-note', T.yakuNote));
-  const five = scores?.five ?? 15;
-  const four = scores?.four ?? 8;
-  const three = scores?.three ?? 6;
-  type Row = { key: string; name: string; pts: string; cards: Array<[number, number]>; note: string };
-  const rows: Array<{ section: string; rows: Row[] }> = [
-    {
-      section: T.yakuSectionLight,
-      rows: [
-        { key: 'goko', name: '五光', pts: T.yakuPoints(five), cards: [[1, 0], [3, 0], [8, 0], [11, 0], [12, 0]], note: T.yakuGoko },
-        { key: 'ameShiko', name: '雨四光', pts: T.yakuPoints(8), cards: [[11, 0], [1, 0], [3, 0], [8, 0]], note: T.yakuAmeShiko },
-        { key: 'shiko', name: '四光', pts: T.yakuPoints(four), cards: [[1, 0], [3, 0], [8, 0], [12, 0]], note: T.yakuShiko },
-        { key: 'sanko', name: '三光', pts: T.yakuPoints(three), cards: [[1, 0], [3, 0], [8, 0]], note: T.yakuSanko },
-      ],
-    },
-    {
-      section: T.yakuSectionKind,
-      rows: [
-        { key: 'inoshikacho', name: '猪鹿蝶', pts: T.yakuBonus(5, T.yakuPerKind), cards: [[7, 1], [10, 1], [6, 1]], note: T.yakuIno },
-        { key: 'akatan', name: '赤短', pts: T.yakuBonus(5, T.yakuPerTan), cards: [[1, 3], [2, 3], [3, 3]], note: T.yakuAka },
-        { key: 'aotan', name: '青短', pts: T.yakuBonus(5, T.yakuPerTan), cards: [[6, 3], [9, 3], [10, 3]], note: T.yakuAo },
-        { key: 'hanamiZake', name: '花见酒', pts: T.yakuPoints(5), cards: [[3, 0], [9, 1]], note: T.yakuHanami },
-        { key: 'tsukimiZake', name: '月见酒', pts: T.yakuPoints(5), cards: [[8, 0], [9, 1]], note: T.yakuTsukimi },
-      ],
-    },
-    {
-      section: T.yakuSectionCount,
-      rows: [
-        { key: 'tan', name: '短册', pts: T.yakuBonus(1, T.yakuPerTan), cards: [[4, 3], [5, 3], [7, 3], [11, 3]], note: T.yakuTan },
-        { key: 'tane', name: '种', pts: T.yakuBonus(1, T.yakuPerKind), cards: [[2, 1], [8, 1], [9, 1], [11, 1]], note: T.yakuTane },
-        { key: 'kasu', name: '粕', pts: T.yakuBonus(1, T.yakuPerKasu), cards: [[1, 2], [4, 2], [9, 2], [12, 2]], note: T.yakuKasu },
-      ],
-    },
-  ];
-  for (const group of rows) {
-    card.append(el('h4', 'yaku-section', group.section));
-    for (const row of group.rows) {
-      const line = el('div', 'yaku-row');
-      const pics = el('div', 'yaku-cards');
-      for (const [r, s] of row.cards) {
-        const mini = el('div', 'hcard mini');
-        mini.innerHTML = hanafudaCardSvg(r, s);
-        mini.setAttribute('data-tip', hanafudaCardLabel(r, s));
-        pics.append(mini);
-      }
-      line.append(pics);
-      const info = el('div', 'yaku-info');
-      const name = el('div', 'yaku-name');
-      name.append(el('span', undefined, row.name), el('span', 'yaku-pts', row.pts));
-      info.append(name, el('div', 'yaku-desc', row.note));
-      line.append(info);
-      card.append(line);
-    }
-  }
-  const close = el('button', 'rules-close', T.yakuClose);
-  close.type = 'button';
-  close.addEventListener('click', () => {
-    ui.yakuOpen = false;
-    if (current) render(ctx, current);
-  }, { signal: ctx.signal });
-  card.append(close);
-  overlay.append(card);
-  return overlay;
-}
-
 export default {
   panels: {
     table: {

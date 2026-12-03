@@ -1,8 +1,5 @@
 /**
- * 月下牌桌:一个 World,两种棋牌游戏——标准 21 点与抽鬼牌。
- * AI 与玩家对坐;开局在面板选游戏。
- * 21 点:庄家是机械的银行,闲家先行动先爆先输;支持分牌/保险/投降。
- * 抽鬼牌:53 张含鬼牌,轮流从对方手中背面抽一张,同点成对即弃;先空手的赢,最后剩鬼牌的输。
+ * 月下牌桌的 Cortico World 适配层:连接本地牌局、星邮联机、模型工具与 WebUI。
  * 所有面向模型的文字(事件、回执、错误)按部署语言出中英两份,见 model-text.ts;
  * 面板文字按浏览器语言,见 webui/strings.ts。
  */
@@ -43,11 +40,11 @@ import {
   HANAFUDA_KASU,
   YAKU_PRESET_FUDAWIKI,
   YAKU_PRESET_NINTENDO,
+  hanafudaCardName,
   type YakuOptions,
   type HanaCard,
 } from './hanafuda.ts';
 import { RemoteHanafuda } from './remote-hanafuda.ts';
-import { hanafudaCardName } from './webui/hanafuda-cards.ts';
 import { loadMatches, MATCHES_LIMIT, saveMatches, type MatchRecord } from './matches.ts';
 import {
   ibNewState, ibNextRound, ibBuy, ibDiscard, ibSkipShop, ibCommitDecision, ibCommitItems,
@@ -56,7 +53,6 @@ import {
 } from './item-blackjack.ts';
 import {
   formatHand,
-  loadTable,
   newSeat,
   newBlackjackState,
   newHanafudaState,
@@ -68,7 +64,6 @@ import {
   recordHoldem,
   recordHanafuda,
   recordOldMaid,
-  saveTable,
   type BlackjackState,
   type HanafudaCollect,
   type HanafudaRecord,
@@ -83,6 +78,9 @@ import {
   type SeatState,
   type TableState,
 } from './table.ts';
+import { loadTable, saveTable } from './table-store.ts';
+import type { PanelSnapshot } from './panel-types.ts';
+import { buildPanelSnapshot } from './panel-snapshot.ts';
 
 /** 德州点数的显示名(A 记 14 的显示仍是 A)。 */
 function pokerRankLabel(r: number): string {
@@ -4068,205 +4066,19 @@ export class CasinoWorld implements World {
   }
 
   /** 面板视图(玩家视角),按当前对局类型给不同字段。 */
-  private snapshot(): unknown {
-    // webui 可能在 start() 落定前就探测桌面:先垫一张空桌再照常快照,而不是抛 null 错。
-    // start() 随后仍会用存档(或新桌)覆盖,垫的这桌不会落盘。
+  private snapshot(): PanelSnapshot {
+    // WebUI 可能在 start() 落定前探测桌面;垫一张不落盘的空桌。
     if (!this.state) this.state = newTable(this.opts.cfg.startChips);
     const state = this.state;
-    const seatView = (seat: SeatState) => ({
-      chips: seat.chips,
-      wins: seat.wins,
-      losses: seat.losses,
-      pushes: seat.pushes,
-      net: seat.net,
-      bankruptcies: seat.bankruptcies,
-    });
-    const base = {
-      version: state.version,
-      game: state.game,
-      pausedGames: this.pausedGames(),
-      /** 各游戏自己的筹码(挂起局的存档;筹码按游戏分开计)。 */
-      gameChips: {
-        blackjack: state.gameSeats.blackjack && { ai: state.gameSeats.blackjack.ai.chips, player: state.gameSeats.blackjack.player.chips },
-        holdem: state.gameSeats.holdem && { ai: state.gameSeats.holdem.ai.chips, player: state.gameSeats.holdem.player.chips },
-        hanafuda: state.gameSeats.hanafuda && { ai: state.gameSeats.hanafuda.ai.chips, player: state.gameSeats.hanafuda.player.chips },
-        itemb: state.gameSeats.itemb && { ai: state.gameSeats.itemb.ai.chips, player: state.gameSeats.itemb.player.chips },
-      },
-      ai: seatView(state.ai),
-      player: seatView(state.player),
-      minBet: this.opts.cfg.minBet,
-      maxBet: this.opts.cfg.maxBet,
-      startChips: this.opts.cfg.startChips,
-      dealerHitsSoft17: this.opts.cfg.dealerHitsSoft17,
-      /** 花札役分的流派值(役种表浮层显示用;按配置现算)。 */
-      hanafudaScores: {
-        five: this.opts.cfg.hanafudaNintendo ? YAKU_PRESET_NINTENDO.fiveLight : YAKU_PRESET_FUDAWIKI.fiveLight,
-        four: this.opts.cfg.hanafudaNintendo ? YAKU_PRESET_NINTENDO.fourLight : YAKU_PRESET_FUDAWIKI.fourLight,
-        three: this.opts.cfg.hanafudaNintendo ? YAKU_PRESET_NINTENDO.threeLight : YAKU_PRESET_FUDAWIKI.threeLight,
-      },
-      matches: this.matches,
-    };
-    if (state.game === 'blackjack' && state.blackjack) {
-      const bj = state.blackjack;
-      const dealerVisible = bj.holeRevealed ? bj.dealerCards : bj.dealerCards.slice(0, 1);
-      return {
-        ...base,
-        game: 'blackjack',
-        phase: bj.phase,
-        round: bj.round,
-        aiRole: bj.aiRole,
-        bet: bj.bet,
-        insurance: bj.insurance,
-        holeRevealed: bj.holeRevealed,
-        dealerActing: bj.dealerActing,
-        hands: bj.hands.map((hand, i) => ({
-          cards: formatHand(hand.cards),
-          total: hand.cards.length ? handValue(hand.cards).total : null,
-          bet: hand.bet,
-          doubled: hand.doubled,
-          outcome: hand.outcome,
-          active: i === bj.activeHand && bj.hands.some((h) => !h.stood),
-        })),
-        activeHand: bj.activeHand,
-        dealerCards: formatHand(dealerVisible),
-        dealerVisibleTotal: dealerVisible.length ? handValue(dealerVisible).total : null,
-        dealerTotal: bj.dealerCards.length ? handValue(bj.dealerCards).total : null,
-        holeCount: bj.dealerCards.length - dealerVisible.length,
-        lastResult: bj.history[0] ?? null,
-        history: bj.history.slice(0, 10),
-      };
-    }
-    if (state.game === 'oldmaid' && state.oldmaid) {
-      const om = state.oldmaid;
-      return {
-        ...base,
-        game: 'oldmaid',
-        turnOwner: om.turnOwner,
-        winner: om.winner,
-        playerCards: formatHand(om.playerHand),
-        playerHandCount: om.playerHand.length,
-        aiHandCount: om.aiHand.length,
-        discardPairs: om.discards.length,
-        lastDiscards: om.discards.slice(-3).map((pair) => formatHand(pair)),
-        score: om.score,
-        // 泄底原则:开局藏的牌只在终局亮出。
-        hiddenCard: om.winner ? (om.hiddenCard ? formatCard(om.hiddenCard) : null) : null,
-        oldmaidPlays: om.plays ?? 0,
-        oldmaidHistory: om.history.slice(0, 10),
-      };
-    }
-    if (state.game === 'holdem' && state.holdem) {
-      const h = state.holdem;
-      const { sb, bb } = this.holdemBlinds();
-      return {
-        ...base,
-        game: 'holdem',
-        phase: h.phase,
-        round: h.round,
-        button: h.button,
-        toAct: h.toAct,
-        winner: h.winner,
-        revealHole: h.revealHole,
-        byFold: h.byFold,
-        blinds: { sb, bb },
-        streetCap: this.opts.cfg.maxBet,
-        currentBet: h.currentBet,
-        minRaise: h.minRaise,
-        pot: this.holdemMatchedPot(),
-        community: formatHand(h.community),
-        playerCards: formatHand(h.player.cards),
-        aiCards: h.revealHole ? formatHand(h.ai.cards) : null,
-        aiHoleCount: h.ai.cards.length,
-        aiCommitted: h.ai.committed,
-        playerCommitted: h.player.committed,
-        aiFolded: h.ai.folded,
-        playerFolded: h.player.folded,
-        aiAllIn: h.ai.allIn,
-        playerAllIn: h.player.allIn,
-        lastHoldem: h.history[0] ?? null,
-        holdemHistory: h.history.slice(0, 10),
-      };
-    }
-    if (state.game === 'itemb' && state.itemBlackjack) {
-      const ib = state.itemBlackjack;
-      const pv = ibView(ib, 'player');
-      return {
-        ...base,
-        game: 'itemb',
-        round: pv.round,
-        phase: pv.phase,
-        banker: pv.banker,
-        baseBet: pv.baseBet,
-        pot: pv.pot,
-        carryOver: pv.carryOver,
-        revealed: pv.revealed,
-        aiChips: pv.aiChips,
-        playerChips: pv.playerChips,
-        aiCards: pv.aiCards,
-        playerCards: pv.playerCards,
-        myItems: pv.myItems,
-        oppItemCount: pv.oppItemCount,
-        offers: pv.offers,
-        glueChoices: pv.glueChoices,
-        raise: pv.raise,
-        waitingFor: pv.waitingFor,
-        lastResult: pv.lastResult,
-        history: pv.history,
-        publicLog: pv.publicLog,
-        privateReceipts: pv.privateReceipts,
-      };
-    }
-    if (state.game === 'hanafuda' && state.hanafuda) {
-      const h = state.hanafuda;
-      // 花札手牌对 AI 是公开的(它自己的),对主人的快照只发主人的手牌;收集区双方公开。
-      const collectView = (c: HanafudaCollect) => ({
-        light: c.light.map((x) => hanafudaCardName(x.rank, x.suit)),
-        tane: c.tane.map((x) => hanafudaCardName(x.rank, x.suit)),
-        tan: c.tan.map((x) => hanafudaCardName(x.rank, x.suit)),
-        kasu: c.kasu.map((x) => hanafudaCardName(x.rank, x.suit)),
-      });
-      return {
-        ...base,
-        game: 'hanafuda',
-        phase: h.phase,
-        round: h.round,
-        roundsTotal: this.opts.cfg.hanafudaRounds,
-        turnOwner: h.turnOwner,
-        matchOver: h.matchOver,
-        finalWinner: h.finalWinner,
-        winner: h.winner,
-        fieldCards: h.field.map((x) => ({ r: x.rank, s: x.suit, id: x.id })),
-        handCards: h.playerHand.map((x) => ({ r: x.rank, s: x.suit, id: x.id })),
-        aiHandCount: h.aiHand.length,
-        deckCount: h.deck.length,
-        aiCollect: collectView(h.aiCollect),
-        playerCollect: collectView(h.playerCollect),
-        aiScore: h.aiScore,
-        playerScore: h.playerScore,
-        matchScores: h.matchScores,
-        aiKoikoi: h.aiKoikoi,
-        playerKoikoi: h.playerKoikoi,
-        pickOwner: h.pickOwner,
-        newYaku: h.newYaku,
-        hanafudaHistory: h.history.slice(0, 10),
-      };
-    }
-    // 空桌,或刚结束的对局(牌面留在桌上)。
-    const endedOldMaid = state.oldmaid;
-    const endedBlackjack = state.blackjack;
-    return {
-      ...base,
-      game: null,
-      phase: 'idle',
-      blackjack: endedBlackjack
-        ? { round: endedBlackjack.round, history: endedBlackjack.history.slice(0, 10) }
-        : null,
-      oldmaid: endedOldMaid
-        ? { winner: endedOldMaid.winner, score: endedOldMaid.score, playerCards: formatHand(endedOldMaid.playerHand), aiHandCount: endedOldMaid.aiHand.length, discards: endedOldMaid.discards.slice(-3).map((pair) => formatHand(pair)), hiddenCard: endedOldMaid.hiddenCard ? formatCard(endedOldMaid.hiddenCard) : null, history: endedOldMaid.history.slice(0, 10) }
-        : null,
-    };
+    return buildPanelSnapshot(
+      state,
+      this.opts.cfg,
+      this.matches,
+      this.pausedGames(),
+      this.holdemBlinds(),
+      state.holdem ? this.holdemMatchedPot() : 0,
+    );
   }
-
   // ---------------------------------------------------------------- 底层
 
   /** 校验下注:整数、范围内、不超过闲家自己的余额——赔付把庄家打成负数是可以接受的。 */

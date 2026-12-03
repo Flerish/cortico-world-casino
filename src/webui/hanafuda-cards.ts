@@ -1,3 +1,6 @@
+import { hanafudaCardName } from '../hanafuda.ts';
+export { hanafudaCardName };
+
 /** 花札 48 张 SVG 牌面资产(由 scripts/build-hanafuda-svg.mjs 从主人定稿的
  *  花札牌面-SVG全套48张.html 生成;勿手改产物,改源头后重跑脚本)。
  *  viewBox 120x200;DEFS 每个面板根注入一次,hanafudaCardSvg 按牌渲染。 */
@@ -463,18 +466,6 @@ export function hanafudaCardSvg(rank: number, suit: number, id = 0): string {
   const c = CARDS.filter((d) => d.m === rank && d.k === kind)[id];
   if (!c) throw new Error('no card ' + rank + '/' + kind + '#' + id);
   return cardSvg(c, mo);
-}
-
-/** 48 张牌的中文名(月 + 组合),回执与事件文案用;粕/短册无专名,落月名+类名。 */
-const HANAFUDA_KIND_KASU = 2;
-const HANAFUDA_KIND_TAN = 3;
-const NAMES: Record<string, string> = {
-  '1-0': '松上鹤', '3-0': '樱上幕', '8-0': '芒上月', '11-0': '柳间雨', '12-0': '桐上凤凰',
-  '2-1': '梅上莺', '4-1': '藤上杜鹃', '5-1': '菖蒲八桥', '6-1': '牡丹蝶', '7-1': '萩上猪', '8-1': '芒上雁', '9-1': '菊上杯', '10-1': '红叶鹿', '11-1': '柳上燕',
-  '1-3': '松赤短', '2-3': '梅赤短', '3-3': '樱赤短', '4-3': '藤短册', '5-3': '菖蒲短册', '6-3': '牡丹青短', '7-3': '萩短册', '9-3': '菊青短', '10-3': '红叶青短', '11-3': '柳短册',
-};
-export function hanafudaCardName(rank: number, suit: number): string {
-  return NAMES[rank + '-' + suit] ?? (MONTHS[rank - 1]?.n ?? '') + (suit === HANAFUDA_KIND_KASU ? '粕' : suit === HANAFUDA_KIND_TAN ? '短册' : '');
 }
 
 /** 牌的悬停标签:名字 + 类别 + 月份(菊上杯标注兼粕);给不熟花札的玩家一目了然。 */
