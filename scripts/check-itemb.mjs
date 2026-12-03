@@ -102,7 +102,7 @@ check('放大镜结果只进私有回执', () => {
   s.offers = []; s.phase = 'decide';
   ibCommitDecision(s, 'ai', 'stand', rng);
   ibCommitDecision(s, 'player', 'stand', rng);
-  ibCommitItems(s, 'ai', [{ item: 'magnifier' }], rng);
+  ibCommitItems(s, 'ai', [{ item: 'magnifier', targetIndex: 1 }], rng);
   ibCommitItems(s, 'player', [], rng);
   assert.ok(ibView(s, 'ai').privateReceipts.some((x) => x.includes('放大镜')));
 });

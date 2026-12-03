@@ -140,7 +140,7 @@ describe('21点道具版 · 信息与道具效果', () => {
     toDecide(s);
     ibCommitDecision(s, 'ai', 'stand', () => 0.5);
     ibCommitDecision(s, 'player', 'stand', () => 0.5);
-    ibCommitItems(s, 'ai', [{ item: 'magnifier' }], () => 0.5);
+    ibCommitItems(s, 'ai', [{ item: 'magnifier', targetIndex: 1 }], () => 0.5);
     ibCommitItems(s, 'player', [], () => 0.5);
     const view = ibView(s, 'ai');
     expect(view.privateReceipts.some((x) => x.includes('放大镜'))).toBe(true);
