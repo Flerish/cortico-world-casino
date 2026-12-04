@@ -71,7 +71,7 @@ export function buildPanelSnapshot(
       activeHand: bj.activeHand,
       dealerCards: formatHand(dealerVisible),
       dealerVisibleTotal: dealerVisible.length ? handValue(dealerVisible).total : null,
-      dealerTotal: bj.dealerCards.length ? handValue(bj.dealerCards).total : null,
+      dealerTotal: bj.holeRevealed && bj.dealerCards.length ? handValue(bj.dealerCards).total : null,
       holeCount: bj.dealerCards.length - dealerVisible.length,
       lastResult: bj.history[0] ?? null,
       history: bj.history.slice(0, 10),
@@ -203,7 +203,7 @@ export function buildPanelSnapshot(
       ? { round: endedBlackjack.round, history: endedBlackjack.history.slice(0, 10) }
       : null,
     oldmaid: endedOldMaid
-      ? { winner: endedOldMaid.winner, score: endedOldMaid.score, playerCards: formatHand(endedOldMaid.playerHand), aiHandCount: endedOldMaid.aiHand.length, discards: endedOldMaid.discards.slice(-3).map((pair) => formatHand(pair)), hiddenCard: endedOldMaid.hiddenCard ? formatCard(endedOldMaid.hiddenCard) : null, history: endedOldMaid.history.slice(0, 10) }
+      ? { winner: endedOldMaid.winner, score: endedOldMaid.score, playerCards: formatHand(endedOldMaid.playerHand), aiHandCount: endedOldMaid.aiHand.length, discards: endedOldMaid.discards.slice(-3).map((pair) => formatHand(pair)), hiddenCard: endedOldMaid.winner && endedOldMaid.hiddenCard ? formatCard(endedOldMaid.hiddenCard) : null, history: endedOldMaid.history.slice(0, 10) }
       : null,
   };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ibNewState, ibCommitDecision, ibCommitItems, ibPickGlue, ibBuy, ibSkipShop,
+  ibApplyAction, ibDiscard, ibNewState, ibCommitDecision, ibCommitItems, ibPickGlue, ibBuy, ibSkipShop,
   ibNextRound, ibRaise, ibCall, ibView, ibCardPoints, ibHandValue, ibModifiable,
   ITEM_DEFS, type IBCard, type ItemBlackjackState, type Side,
 } from '../src/item-blackjack.ts';
@@ -45,7 +45,56 @@ describe('21点道具版 · 计点与改造边界', () => {
   });
 });
 
+describe('21点道具版 · 动作校验', () => {
+  const rng = () => 0.5;
+  const now = '2026-12-04T00:00:00.000Z';
+
+  it('模型和面板共用的入口拒绝错误类型，不选择默认动作', () => {
+    const s = fresh();
+    s.phase = 'shop';
+    s.offers = [{ item: 'fog', price: 20 }];
+    expect(ibApplyAction(s, 'player', 'shop', { ids: ['fog', 'bogus'] }, rng, now)).toEqual(expect.any(String));
+    expect(s.offers).toHaveLength(1);
+    expect(s.shopDone.player).toBe(false);
+    expect(ibApplyAction(s, 'player', 'shop', {}, rng, now)).toBeNull();
+    expect(ibApplyAction(s, 'player', 'shop', { ids: ['fog'] }, rng, now)).toEqual(expect.any(String));
+    s.phase = 'item';
+    expect(ibApplyAction(s, 'player', 'use', { uses: [null] }, rng, now)).toEqual(expect.any(String));
+    expect(ibApplyAction(s, 'player', 'use', { uses: [{ item: 'bogus' }] }, rng, now)).toEqual(expect.any(String));
+    expect(s.player.commitItems).toBeUndefined();
+    s.phase = 'call';
+    s.raise.raiser = 'ai';
+    expect(ibApplyAction(s, 'player', 'call', { call: 'false' }, rng, now)).toEqual(expect.any(String));
+    expect(s.lastResult).toBeNull();
+  });
+
+  it('拒绝覆盖密封提交，并防止提交后弃掉道具', () => {
+    const s = fresh();
+    expect(ibCommitDecision(s, 'player', 'stand', rng)).toBeNull();
+    expect(ibCommitDecision(s, 'player', 'fold', rng)).toEqual(expect.any(String));
+    expect(s.player.commitDecision).toBe('stand');
+    expect(ibCommitDecision(s, 'ai', 'stand', rng)).toBeNull();
+    expect(ibCommitItems(s, 'ai', [], rng)).toBeNull();
+    expect(ibCommitItems(s, 'ai', [], rng)).toEqual(expect.any(String));
+    expect(ibDiscard(s, 'ai', 0)).toEqual(expect.any(String));
+    expect(s.ai.items).toHaveLength(1);
+  });
+});
+
 describe('21点道具版 · 对局流程', () => {
+  it('入池不足时只派发一次滚存与败方余款', () => {
+    const s = fresh();
+    s.phase = 'over';
+    s.ai.chips = 12;
+    s.player.chips = 100;
+    s.carryOver = 40;
+    ibNextRound(s, () => 0.5);
+    expect(s.phase).toBe('matchOver');
+    expect(s.lastResult?.pot).toBe(52);
+    expect(s.player.chips).toBe(152);
+    expect(s.ai.chips + s.player.chips + s.pot + s.carryOver).toBe(152);
+  });
+
   it('弃牌优先级最高:不开牌不用道具、池归对方', () => {
     const s = fresh();
     const potBefore = s.pot;

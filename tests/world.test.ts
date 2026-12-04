@@ -156,6 +156,29 @@ describe('Casino World(21 点 + 抽鬼牌)', () => {
     expect(report.failures).toEqual([]);
   });
 
+  it('道具版:兜底结算只发一次，事件包含宿主要求的元数据', async () => {
+    const world = worldWith(zeroRng);
+    const host = new FakeHost();
+    await world.start(host);
+    try {
+      const started = await act(world, 'newgame', { game: 'itemb' });
+      const turn = host.events.findIndex((event) => event.type === 'itemb.turn');
+      expect(turn).toBeGreaterThanOrEqual(0);
+      expect(host.pushOpts[turn]).toEqual({ trigger: 'flush' });
+      expect(host.events[turn]).toMatchObject({ ts: expect.any(String), source: world.id, origin: 'internal', senderKey: world.id });
+      await expect(act(world, 'ib-decide', { choice: 0 })).rejects.toThrow();
+      expect((await omState(world)).version).toBe(started.version);
+      await act(world, 'ib-decide', { choice: 'fold' });
+      (world as unknown as { itembFallbackPlay(): void }).itembFallbackPlay();
+      const settled = host.events.filter((event) => event.type === 'itemb.result');
+      expect(settled).toHaveLength(1);
+      expect(settled[0]).toMatchObject({ ts: expect.any(String), source: world.id, origin: 'internal', senderKey: world.id });
+      expect(host.pushOpts[host.events.indexOf(settled[0]!)]).toEqual({ trigger: 'debounce' });
+    } finally {
+      await world.stop();
+    }
+  });
+
   // ── 21 点 ──
 
   it('21 点:选庄开手后庄家一亮一暗;停牌后引擎按规则打并结算', async () => {

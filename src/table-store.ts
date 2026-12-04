@@ -1,5 +1,5 @@
 /** 桌面状态的文件存取与旧存档迁移。状态模型本身留在 table.ts。 */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ItemBlackjackState } from './item-blackjack.ts';
 import type {
@@ -21,13 +21,32 @@ type LegacyTableState = Omit<TableState, 'blackjack' | 'oldmaid' | 'holdem' | 'h
   seatsOwner?: TableState['seatsOwner'];
 };
 
-/** 读桌面存档;损坏、不存在或形状对不上(旧版本)时返回 null,由调用方决定开新桌。 */
-export function loadTable(dataDir: string): TableState | null {
-  const file = join(dataDir, 'casino-table.json');
-  if (!existsSync(file)) return null;
+function readCandidate(file: string): string | null {
   try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as LegacyTableState;
-    if (typeof parsed?.version !== 'number' || !parsed.ai || !parsed.player || !('game' in parsed)) return null;
+    return readFileSync(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+/** 只有主档和临时档都不存在才返回 null。主档损坏时保留文件并停止加载。 */
+export function loadTable(dataDir: string): TableState | null {
+  const main = join(dataDir, 'casino-table.json');
+  let file = main;
+  try {
+    let contents = readCandidate(main);
+    if (contents === null) {
+      file = `${main}.tmp`;
+      contents = readCandidate(file);
+    }
+    if (contents === null) return null;
+    const parsed = JSON.parse(contents) as LegacyTableState;
+    if (!Number.isSafeInteger(parsed?.version) || !Number.isFinite(parsed?.ai?.chips)
+      || !Number.isFinite(parsed?.player?.chips) || !('game' in parsed)
+      || (parsed.game !== null && !['blackjack', 'oldmaid', 'holdem', 'hanafuda', 'itemb'].includes(parsed.game))) {
+      throw new Error('无法识别桌面存档结构');
+    }
     // 0.5.x 旧存档没有 blackjack/oldmaid 子对象:保留筹码与战绩,清桌重开(进行中的旧局作废)。
     // 注意判定 undefined 而非真值——新格式空桌时子对象本来就是 null。
     if (parsed.blackjack === undefined || parsed.oldmaid === undefined) {
@@ -47,29 +66,31 @@ export function loadTable(dataDir: string): TableState | null {
         seatsOwner: null,
       };
     }
-    // 0.6.x 存档没有 holdem 子对象(0.6.2 及更早):补 null 键,其余原样保留。
-    if (parsed.holdem === undefined) {
-      return { ...(parsed as TableState), holdem: null, hanafuda: null, itemBlackjack: null, gameSeats: {}, seatsOwner: null };
-    }
-    // 0.7.x ~ 1.0.5 存档没有 hanafuda 子对象:补 null 键。
-    if (parsed.hanafuda === undefined) {
-      return { ...(parsed as TableState), hanafuda: null, itemBlackjack: null };
-    }
-    // 0.7.0 开发档没有 gameSeats(筹码当时全局共享):把全局座位回填给挂起的筹码游戏。
+    // 旧版本缺少不同字段；逐项补齐，不让一个分支跳过另一个迁移。
+    const state: TableState = {
+      ...parsed,
+      blackjack: parsed.blackjack ?? null,
+      oldmaid: parsed.oldmaid ?? null,
+      holdem: parsed.holdem ?? null,
+      hanafuda: parsed.hanafuda ?? null,
+      itemBlackjack: parsed.itemBlackjack ?? null,
+      gameSeats: parsed.gameSeats ?? {},
+      seatsOwner: parsed.seatsOwner ?? null,
+    };
+    const games = {
+      blackjack: state.blackjack, oldmaid: state.oldmaid, holdem: state.holdem,
+      hanafuda: state.hanafuda, itemb: state.itemBlackjack,
+    };
+    if (state.game !== null && !games[state.game]) throw new Error('活动游戏缺少对局数据');
     if (parsed.gameSeats === undefined) {
-      const seats = { ai: parsed.ai, player: parsed.player };
-      const gameSeats: TableState['gameSeats'] = {};
-      if (parsed.blackjack) gameSeats.blackjack = seats;
-      if (parsed.holdem) gameSeats.holdem = seats;
-      return {
-        ...(parsed as TableState),
-        gameSeats,
-        seatsOwner: parsed.blackjack ? 'blackjack' : parsed.holdem ? 'holdem' : null,
-      };
+      for (const game of ['blackjack', 'holdem', 'hanafuda', 'itemb'] as const) {
+        if (games[game]) state.gameSeats[game] = { ai: { ...parsed.ai }, player: { ...parsed.player } };
+      }
+      state.seatsOwner ??= state.game ?? (state.blackjack ? 'blackjack' : state.holdem ? 'holdem' : state.hanafuda ? 'hanafuda' : state.itemBlackjack ? 'itemb' : null);
     }
-    return parsed as TableState;
-  } catch {
-    return null;
+    return state;
+  } catch (error) {
+    throw new Error(`无法加载月下牌桌存档，原文件未修改：${file}`, { cause: error });
   }
 }
 
@@ -78,7 +99,8 @@ export function saveTable(dataDir: string, state: TableState): void {
   mkdirSync(dataDir, { recursive: true });
   const file = join(dataDir, 'casino-table.json');
   const tmp = `${file}.tmp`;
-  state.version++;
-  writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
+  const version = state.version + 1;
+  writeFileSync(tmp, JSON.stringify({ ...state, version }, null, 2), 'utf8');
   renameSync(tmp, file);
+  state.version = version;
 }

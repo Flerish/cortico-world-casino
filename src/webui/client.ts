@@ -232,7 +232,14 @@ function bjResultBanner(T: PanelText, state: Snapshot): HTMLElement | null {
   return banner;
 }
 
+const latestLocalVersion = new WeakMap<WebUiPanelContext, number>();
+
 function render(ctx: WebUiPanelContext, state: Snapshot): void {
+  // 本地广播与 RPC 回执可能乱序；联机观战使用独立的轮询，不参与本地版本比较。
+  if (!state.spectate) {
+    if (!Number.isSafeInteger(state.version) || state.version < (latestLocalVersion.get(ctx) ?? 0)) return;
+    latestLocalVersion.set(ctx, state.version);
+  }
   current = state;
   if (!state.spectate) lastRealSnapshot = state;
   if (state.game !== 'blackjack' && state.game !== 'holdem') ui.bet = 0;
@@ -1740,16 +1747,23 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       }
     } else if (wf === 'raise') {
       const cap = state.raise?.cap ?? 0;
-      if (cap >= 10) {
-        const raise = el('button', 'primary', `${T.itemb.raise}(${cap})`);
+      const forced = state.raise?.forced === true;
+      if (forced || cap >= 10) {
+        const amount = Math.max(10, Math.min(cap, state.baseBet ?? cap));
+        const actual = forced
+          ? Math.min(state.playerChips ?? 0, state.raise?.bankerBonus ? 100 + amount : Math.max(100, amount))
+          : amount;
+        const raise = el('button', 'primary', `${T.itemb.raise}(${actual})`);
         raise.type = 'button';
-        raise.addEventListener('click', () => act('ib-raise', { amount: Math.min(cap, state.baseBet ?? cap) }), { signal: ctx.signal });
+        raise.addEventListener('click', () => act('ib-raise', { amount }), { signal: ctx.signal });
         controls.append(raise);
       }
-      const pass = el('button', undefined, T.itemb.pass);
-      pass.type = 'button';
-      pass.addEventListener('click', () => act('ib-raise', {}), { signal: ctx.signal });
-      controls.append(pass);
+      if (!forced) {
+        const pass = el('button', undefined, T.itemb.pass);
+        pass.type = 'button';
+        pass.addEventListener('click', () => act('ib-raise', {}), { signal: ctx.signal });
+        controls.append(pass);
+      }
     } else if (wf === 'call') {
       const call = el('button', 'primary', T.itemb.call);
       call.type = 'button';

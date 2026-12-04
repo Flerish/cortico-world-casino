@@ -217,7 +217,7 @@ describe('ENV_PROMPT 瘦身:规则书按需取回(rules 动作 + 首次回合提
     const decl = CASINO_TOOL_DECLS.find((d) => d.name === 'casino_table')!;
     const props = (decl.parameters as any).properties;
     expect(props.action.enum).toContain('rules');
-    expect(props.game.enum).toEqual(['blackjack', 'oldmaid', 'holdem', 'hanafuda']);
+    expect(props.game.enum).toEqual(['blackjack', 'oldmaid', 'holdem', 'hanafuda', 'itemb']);
     expect(decl.description).toContain('rules');
   });
 

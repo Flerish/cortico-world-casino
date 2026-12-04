@@ -163,7 +163,7 @@ export interface PanelSnapshot {
   oppItemCount?: number;
   offers?: Array<{ item: string; price: number }>;
   glueChoices?: Array<{ rank: number; suit: number; value?: number }> | null;
-  raise?: { raiser: 'ai' | 'player' | null; amount: number; cap: number };
+  raise?: { raiser: 'ai' | 'player' | null; amount: number; cap: number; forced?: boolean; bankerBonus?: boolean };
   waitingFor?: 'decide' | 'item' | 'glue' | 'raise' | 'call' | 'shop' | null;
   publicLog?: string[];
   privateReceipts?: string[];

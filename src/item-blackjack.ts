@@ -276,7 +276,7 @@ export function ibNextRound(state: ItemBlackjackState, rng: () => number, now = 
     const winner = other(loser);
     state.pot += state[loser].chips;
     state[loser].chips = 0;
-    state[winner].chips += state.pot;
+    // 派彩由 finalize 独占：底池（含滚存和败方余款）只发一次。
     state.ai.cards = []; state.player.cards = []; // 新局未发牌:清残留牌面
     state.publicLog = [];
     logPublic(state, `${loser === 'ai' ? 'AI' : '玩家'}入池筹码不足,判负。`);
@@ -303,9 +303,51 @@ export function ibNextRound(state: ItemBlackjackState, rng: () => number, now = 
 
 // ── 道具获取 ──────────────────────────────────────────────────────────
 
+const itemIds = new Set<unknown>(ITEM_DEFS.map(({ id }) => id));
+const isItemId = (id: unknown): id is ItemId => itemIds.has(id);
+const isDecision = (choice: unknown): choice is Decision => choice === 'draw' || choice === 'stand' || choice === 'fold';
+const isInteger = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value);
+
+export const IB_ACTIONS = ['shop', 'discard', 'decide', 'use', 'glue', 'raise', 'call', 'next'] as const;
+type IBAction = typeof IB_ACTIONS[number];
+
+/** 模型工具和面板共用；不给非法类型补默认值，也不丢弃非法数组成员。 */
+export function ibApplyAction(state: ItemBlackjackState, side: Side, action: IBAction, args: Record<string, unknown>, rng: () => number, now: string): string | null {
+  switch (action) {
+    case 'shop': {
+      const { ids = [] } = args;
+      if (!Array.isArray(ids) || !Array.from(ids).every(isItemId)) return '购买列表必须由有效的道具 ID 组成。';
+      return ids.length ? ibBuy(state, side, ids) : ibSkipShop(state, side);
+    }
+    case 'discard':
+    case 'glue':
+      if (!isInteger(args.index)) return '索引必须为整数。';
+      return action === 'discard' ? ibDiscard(state, side, args.index) : ibPickGlue(state, side, args.index, rng, now);
+    case 'decide':
+      if (!isDecision(args.choice)) return '决策要写 draw / stand / fold。';
+      return ibCommitDecision(state, side, args.choice, rng, now);
+    case 'use': {
+      const { uses = [] } = args;
+      if (!Array.isArray(uses)) return '道具提交必须是数组。';
+      return ibCommitItems(state, side, uses, rng, now);
+    }
+    case 'raise': {
+      const { amount = null } = args;
+      if (amount !== null && !isInteger(amount)) return '加注额必须为整数。';
+      return ibRaise(state, side, amount, rng, now);
+    }
+    case 'call':
+      if (typeof args.call !== 'boolean') return '请明确选择跟注或不跟。';
+      return ibCall(state, side, args.call, rng, now);
+    case 'next':
+      return side === 'player' && ibNextRound(state, rng, now) ? null : '现在不能进入下一局。';
+  }
+}
+
 /** 购买在售道具(一次可买 1–3 件 / 全买)。校验通过返回 null,否则错误文案。 */
 export function ibBuy(state: ItemBlackjackState, side: Side, ids: ItemId[]): string | null {
   if (state.phase !== 'shop') return '现在不是购买道具的阶段。';
+  if (state.shopDone?.[side]) return '你已经完成本局的购买选择。';
   if (!ids.length) return '至少选一件道具。';
   if (ids.length > 3) return '一次最多买三件。';
   const count = new Map<ItemId, number>();
@@ -332,6 +374,7 @@ export function ibBuy(state: ItemBlackjackState, side: Side, ids: ItemId[]): str
 /** 满手弃一件(公开陈列)。 */
 export function ibDiscard(state: ItemBlackjackState, side: Side, index: number): string | null {
   if (!['shop', 'decide', 'item'].includes(state.phase)) return '现在不是可以弃道具的阶段(结算后道具不保留)。';
+  if (state.phase === 'item' && state[side].commitItems !== undefined) return '已密封提交道具，本周期不能再弃道具。';
   if (!Number.isInteger(index) || index < 0 || index >= state[side].items.length) return `道具索引要在 0–${state[side].items.length - 1} 之间。`;
   const [id] = state[side].items.splice(index, 1);
   logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}弃掉了 ${itemDef(id!).name}。`);
@@ -341,6 +384,7 @@ export function ibDiscard(state: ItemBlackjackState, side: Side, index: number):
 /** 跳过购买(可买 0–3 件,也可不买)。 */
 export function ibSkipShop(state: ItemBlackjackState, side: Side): string | null {
   if (state.phase !== 'shop') return '现在不是购买道具的阶段。';
+  if (state.shopDone?.[side]) return '你已经完成本局的购买选择。';
   (state.shopDone ??= { ai: false, player: false })[side] = true;
   if (state.shopDone.ai && state.shopDone.player) {
     state.offers = [];
@@ -354,7 +398,8 @@ export function ibSkipShop(state: ItemBlackjackState, side: Side): string | null
 /** 密封提交「抽/停/弃」。收齐双方后推进。 */
 export function ibCommitDecision(state: ItemBlackjackState, side: Side, decision: Decision, rng: () => number, now = new Date().toISOString()): string | null {
   if (state.phase !== 'decide') return '现在不是提交决策的阶段。';
-  if (!['draw', 'stand', 'fold'].includes(decision)) return '决策要写 draw / stand / fold。';
+  if (state[side].commitDecision !== undefined) return '你已密封提交本周期的决策。';
+  if (!isDecision(decision)) return '决策要写 draw / stand / fold。';
   state[side].commitDecision = decision;
   if (!state.ai.commitDecision || !state.player.commitDecision) return null;
   const a = state.ai.commitDecision;
@@ -390,9 +435,16 @@ export function ibCommitDecision(state: ItemBlackjackState, side: Side, decision
 /** 密封提交本周期道具使用(0–2 件)。收齐双方后判定。 */
 export function ibCommitItems(state: ItemBlackjackState, side: Side, uses: ItemUse[], rng: () => number, now = new Date().toISOString()): string | null {
   if (state.phase !== 'item') return '现在不是使用道具的阶段。';
+  if (state[side].commitItems !== undefined) return '你已密封提交本周期的道具。';
   if (uses.length > 2) return '每个周期最多使用 2 件道具。';
   const need = new Map<ItemId, number>();
-  for (const u of uses) need.set(u.item, (need.get(u.item) ?? 0) + 1);
+  for (const u of uses) {
+    if (!u || typeof u !== 'object' || Array.isArray(u) || !isItemId(u.item)) return '道具提交包含无效的道具。';
+    if ([u.cardIndex, u.ownIndex, u.targetIndex].some((index) => index !== undefined && (!isInteger(index) || index < 0))) {
+      return '手牌索引必须为非负整数。';
+    }
+    need.set(u.item, (need.get(u.item) ?? 0) + 1);
+  }
   for (const [id, c] of need) {
     const held = state[side].items.filter((x) => x === id).length;
     if (!held) return `你没有 ${itemDef(id).name}。`;
@@ -413,7 +465,7 @@ export function ibCommitItems(state: ItemBlackjackState, side: Side, uses: ItemU
       return `目标牌位置要在对方的 0–${state[other(side)].cards.length - 1} 之间。`;
     }
   }
-  state[side].commitItems = uses;
+  state[side].commitItems = uses.map(({ item, cardIndex, ownIndex, targetIndex }) => ({ item, cardIndex, ownIndex, targetIndex }));
   if (!state.ai.commitItems || !state.player.commitItems) return null;
   const aiUses = state.ai.commitItems ?? [];
   const pUses = state.player.commitItems ?? [];
@@ -606,6 +658,7 @@ export function ibRaise(state: ItemBlackjackState, side: Side, amount: number | 
   const gold = state.raise.goldBanker || state.raise.goldIdler;
   const forced = gold && side === state.banker;
   if (side !== state.banker && !state.raise.bankerPassed) return '庄家还没决定加注或放弃。';
+  if (side === state.banker && state.raise.bankerPassed) return '庄家已放弃加注，选择权已交给闲家。';
   if (amount === null) {
     if (forced) return '黄金筹码生效:庄家本回合必须加注,不能放弃。';
     if (side === state.banker) {
@@ -758,7 +811,7 @@ export interface IBView {
   oppItemCount: number;
   offers: IBOffer[];
   glueChoices: IBCard[] | null;
-  raise: { raiser: Side | null; amount: number; cap: number };
+  raise: { raiser: Side | null; amount: number; cap: number; forced: boolean; bankerBonus: boolean };
   lastResult: IBResult | null;
   history: IBResult[];
   publicLog: string[];
@@ -799,7 +852,13 @@ export function ibView(state: ItemBlackjackState, viewer: Side | null): IBView {
     oppItemCount: viewer ? state[other(viewer)].items.length : 0,
     offers: state.offers.map((o) => ({ ...o })),
     glueChoices: viewer && state.glueChoice[viewer].length ? state.glueChoice[viewer].map((c) => ({ ...c })) : null,
-    raise: { raiser: state.raise.raiser, amount: state.raise.amount, cap: viewer ? ibRaiseCap(state, viewer) : 0 },
+    raise: {
+      raiser: state.raise.raiser,
+      amount: state.raise.amount,
+      cap: viewer ? ibRaiseCap(state, viewer) : 0,
+      forced: waitingFor === 'raise' && viewer === state.banker && (state.raise.goldBanker || state.raise.goldIdler),
+      bankerBonus: waitingFor === 'raise' && viewer === state.banker && state.raise.goldBanker,
+    },
     lastResult: state.lastResult,
     history: state.history.slice(0, 10),
     publicLog: [...state.publicLog],
