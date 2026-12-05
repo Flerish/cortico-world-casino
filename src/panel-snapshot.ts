@@ -147,6 +147,8 @@ export function buildPanelSnapshot(
       ibPlayerCards: pv.playerCards,
       myItems: pv.myItems,
       oppItemCount: pv.oppItemCount,
+      // 道具全程公开陈列(设计草案):AI 状态与面板对称,双方都看得到对方手上的道具。
+      oppItems: pv.oppItems,
       offers: pv.offers,
       glueChoices: pv.glueChoices,
       raise: pv.raise,

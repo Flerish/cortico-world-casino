@@ -161,6 +161,8 @@ export interface PanelSnapshot {
   ibPlayerCards?: Array<{ text: string; total: number | null }>;
   myItems?: string[];
   oppItemCount?: number;
+  /** 对方手上的道具(规则:道具全程公开陈列,只有用不用保密)。 */
+  oppItems?: string[];
   offers?: Array<{ item: string; price: number }>;
   glueChoices?: Array<{ rank: number; suit: number; value?: number }> | null;
   raise?: { raiser: 'ai' | 'player' | null; amount: number; cap: number; forced?: boolean; bankerBonus?: boolean };

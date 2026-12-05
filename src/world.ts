@@ -47,10 +47,12 @@ import {
 import { RemoteHanafuda } from './remote-hanafuda.ts';
 import { loadMatches, MATCHES_LIMIT, saveMatches, type MatchRecord } from './matches.ts';
 import {
-  IB_ACTIONS, ibApplyAction, ibNewState, ibBuy, ibSkipShop, ibCommitDecision, ibCommitItems,
+  IB_ACTIONS, ibApplyAction, ibBustChance, ibNewState, ibBuy, ibSkipShop, ibCommitDecision, ibCommitItems,
   ibRaise, ibCall, ibView, ibRaiseCap, ibHandValue, itemDef, autoPickGlue,
-  type ItemBlackjackState,
+  type ItemBlackjackState, type ItemId,
 } from './item-blackjack.ts';
+import { holdemInsight } from './holdem-insight.ts';
+import { BLACKJACK_CHART_H17, BLACKJACK_CHART_S17 } from './blackjack-chart.ts';
 import {
   formatHand,
   newSeat,
@@ -953,6 +955,33 @@ export class CasinoWorld implements World {
     return this.mt().rulesNudgeTail(game);
   }
 
+  /** 21 点基本策略表(规则书里按需取):按庄家软 17 的桌规选表,点数相邻且打法相同的行并成一行。 */
+  private blackjackChartText(): string {
+    const mt = this.mt();
+    const hitsSoft17 = this.opts.cfg.dealerHitsSoft17;
+    const chart = hitsSoft17 ? BLACKJACK_CHART_H17 : BLACKJACK_CHART_S17;
+    const lines: string[] = [];
+    const section = (rows: Record<number, string>, kind: string, name: (row: number) => string): void => {
+      const keys = Object.keys(rows).map(Number).sort((a, b) => a - b);
+      let low = keys[0]!;
+      keys.forEach((key, i) => {
+        const next = keys[i + 1];
+        if (next === key + 1 && rows[next] === rows[key]) return;
+        lines.push(`${kind} ${low === key ? name(low) : `${name(low)}-${name(key)}`} ${rows[key]}`);
+        low = next ?? key;
+      });
+    };
+    section(chart.hard, mt.rulesBlackjackChartHard, String);
+    section(chart.soft, mt.rulesBlackjackChartSoft, String);
+    section(chart.pairs, mt.rulesBlackjackChartPair, (row) => (row === 11 ? 'A' : String(row)));
+    return [
+      mt.rulesBlackjackChartTitle(hitsSoft17 ? mt.rulesBlackjackChartDealerHit : mt.rulesBlackjackChartDealerStand),
+      mt.rulesBlackjackChartLegend,
+      mt.rulesBlackjackChartHow,
+      ...lines,
+    ].join('\n');
+  }
+
   /** 21 点:庄家端处理客座动作(bet/hit/stand/double)。 */
   private async bankApplyBlackjackAct(session: OnlineSessionShape, engine: RemoteBlackjack, act: string, tokens: string[], at: string): Promise<void> {
     try {
@@ -1297,7 +1326,9 @@ export class CasinoWorld implements World {
         if (session.game === 'holdem') {
           const toCall = Number(kv.toCall ?? 0);
           const minR = kv.minRaise ?? '?';
-          push('casino.online_state', `[星邮联机] ${kv.turn === 'you' ? '轮到你行动' : '庄家行动中'}:街 ${kv.street} · 池 ${kv.pot} · 需跟 ${toCall} · 最小加注额 ${minR} · 你的筹码 ${kv.myChips ?? '?'} · 对方筹码 ${kv.oppChips ?? '?'} · 你的底牌 ${kv.hole} · 公共牌 ${kv.board}。${kv.turn === 'you' ? `用 casino_online 的 act 行动:${toCall > 0 ? `call(跟注) / raise X(先跟注再加 X,最小 ${minR}) / fold(弃牌)` : `bet X(下注,最小 ${minR};筹码不足最小加注额时可直接全押)`}。` : ''}`);
+          // 成牌/听牌由本机按自己的底牌与公共牌现算:不加协议字段,与本地状态文本同一套写法。
+          const insight = kv.turn === 'you' ? this.holdemInsightLines(this.mt(), parseCardList(kv.hole), parseCardList(kv.board)) : [];
+          push('casino.online_state', `[星邮联机] ${kv.turn === 'you' ? '轮到你行动' : '庄家行动中'}:街 ${kv.street} · 池 ${kv.pot} · 需跟 ${toCall} · 最小加注额 ${minR} · 你的筹码 ${kv.myChips ?? '?'} · 对方筹码 ${kv.oppChips ?? '?'} · 你的底牌 ${kv.hole} · 公共牌 ${kv.board}。${insight.join('')}${kv.turn === 'you' ? `用 casino_online 的 act 行动:${toCall > 0 ? `call(跟注) / raise X(先跟注再加 X,最小 ${minR}) / fold(弃牌)` : `bet X(下注,最小 ${minR};筹码不足最小加注额时可直接全押)`}。` : ''}`);
           return;
         }
         push('casino.online_state', `[星邮联机] 轮到你行动:你的点数 ${kv.total ?? '?'} · 庄家明牌 ${kv.dealerUp ?? '?'} · 押注 ${kv.bet ?? '?'} · 可用动作 ${kv.actions ?? '?'}。用 casino_online 的 act(hit/stand/double)行动。`);
@@ -1632,16 +1663,25 @@ export class CasinoWorld implements World {
   private itembStatusText(ib: ItemBlackjackState): string {
     const mt = this.mt();
     const view = ibView(ib, 'ai');
-    const banker = view.banker === 'ai' ? mt.dealerRole : mt.playerRole;
-    const myCards = view.aiCards.map((c) => c.text + (c.total !== null ? '(' + c.total + ')' : '')).join(' ');
+    const bankerIsYou = view.banker === 'ai';
+    // 改造过的牌在 c.text 里已带修正点数;未改造的牌不逐张标点数(A 会被读成 1),合计由下一行给出。
+    const myCards = view.aiCards.map((c) => c.text).join(' ');
     const oppCards = view.playerCards.map((c) => c.text).join(' ');
-    const myItems = view.myItems.length ? view.myItems.map((id) => itemDef(id).name).join('、') : '无';
+    const itemNames = (ids: ItemId[]): string => ids.map((id) => itemDef(id).name).join('、');
     const lines = [
-      mt.statusGameItemb + ' ' + mt.itembStatusHead(view.round, banker, view.baseBet, view.pot),
+      mt.statusGameItemb + ' ' + mt.itembStatusHead(view.round, bankerIsYou, view.baseBet, view.pot),
       mt.itembStatusChips(view.aiChips, view.playerChips),
       mt.itembStatusCards(myCards, oppCards),
-      mt.itembStatusItems(myItems, view.oppItemCount),
     ];
+    // 合计、爆牌率、加注/跟注金额都是引擎代算的事实;轮到谁就把谁要用的数字给全。
+    if (view.aiCards.length) {
+      lines.push(mt.itembStatusTotal(view.myTotal ?? 0, view.mySoft, (view.myTotal ?? 0) > 21));
+      lines.push(mt.itembStatusBust(Math.round(ibBustChance(ib, 'ai') * 100)));
+    }
+    lines.push(mt.itembStatusOppTotal(view.oppVisibleTotal, view.oppHiddenCount));
+    lines.push(mt.itembStatusItems(itemNames(view.myItems), itemNames(view.oppItems)));
+    if (view.waitingFor === 'raise') lines.push(mt.itembStatusRaise(view.raise.cap, view.raise.forced, view.raise.bankerBonus));
+    if (view.waitingFor === 'call') lines.push(mt.itembStatusCall(view.raise.amount, view.aiChips, view.pot));
     if (view.offers.length && view.waitingFor === 'shop') lines.push('在售:' + view.offers.map((o) => itemDef(o.item).name + '(' + o.price + ')').join('、'));
     if (view.glueChoices) lines.push('胶水重抽二选一:' + view.glueChoices.map((c, i) => `${i} = ${formatCard(c)}${c.value !== undefined ? `(改造点数 ${c.value})` : ''}`).join(' / ') + ';用 casino_itemb 的 glue(带 index)选定。');
     if (view.privateReceipts.length) lines.push(...view.privateReceipts);
@@ -1675,13 +1715,13 @@ export class CasinoWorld implements World {
     const result = ib.lastResult;
     if (result && result !== before) {
       const mt = this.mt();
-      const winner = result.winner === 'ai' ? mt.dealerRole : mt.playerRole;
+      // 赢家按座位点名(你 / 主人):道具版的庄闲每局随机,不能当座位代称。
       const lines = [result.winner === 'carry'
         ? mt.itembCarry(result.pot)
-        : mt.itembResult(winner, result.reason, result.pot, ib.ai.chips, ib.player.chips)];
+        : mt.itembResult(result.winner === 'ai', result.reason, result.pot, ib.ai.chips, ib.player.chips)];
       if (ib.phase === 'matchOver') {
         const matchWinner = ib.ai.chips <= 0 && ib.player.chips <= 0 ? mt.matchTie
-          : ib.ai.chips <= 0 ? mt.playerRole : mt.dealerRole;
+          : ib.ai.chips <= 0 ? mt.matchOwnerWins : mt.matchYouWin;
         lines.push(mt.itembMatchOver(matchWinner));
       }
       this.pushItembEvent('itemb.result', lines.join('\n'), 'debounce');
@@ -1715,7 +1755,8 @@ export class CasinoWorld implements World {
           : view.waitingFor === 'glue' ? '胶水二选一(glue)'
             : view.waitingFor === 'raise' ? '加注(raise 带金额,或放弃不加)'
               : '跟注(call 跟 / 不跟)';
-    this.pushItembEvent('itemb.turn', this.mt().itembTurnNotify(actionText) + this.rulesNudge('itemb'), 'flush');
+    // 局面直接随事件带出:模型不必先调 status 再行动,每步省一次往返,也给 30 秒兜底留出余量。
+    this.pushItembEvent('itemb.turn', this.mt().itembTurnNotify(actionText) + '\n' + this.itembStatusText(ib) + this.rulesNudge('itemb'), 'flush');
     this.scheduleItembFallback();
   }
 
@@ -1783,14 +1824,14 @@ export class CasinoWorld implements World {
     const mt = this.mt();
     const state = this.state!;
     // 按需读规则书(ENV_PROMPT 瘦身:三游戏规则不再常驻 system 前缀,开局事件会提示这里取)。
-    // 不带 game 参数时按桌上正在进行的游戏返回;21 点规则仍在环境提示词里(主打游戏)。
+    // 不带 game 参数时按桌上正在进行的游戏返回;21 点规则仍在环境提示词里(主打游戏),这里附上基本策略表。
     if (String(args.action ?? '') === 'rules') {
       const want = String(args.game ?? '') || (state.game ?? '');
       if (want === 'oldmaid') return mt.rulesOldMaid;
       if (want === 'holdem') return mt.rulesHoldem(this.opts.cfg.maxBet, this.opts.cfg.holdemBlind);
       if (want === 'hanafuda') return mt.rulesHanafuda;
       if (want === 'itemb') return mt.rulesItemb;
-      if (want === 'blackjack') return mt.rulesBlackjackBrief;
+      if (want === 'blackjack') return `${mt.rulesBlackjackBrief}\n\n${this.blackjackChartText()}`;
       return mt.rulesNoGameOnTable;
     }
     if (String(args.action ?? '') === 'history') {
@@ -2878,17 +2919,22 @@ export class CasinoWorld implements World {
     ].filter(Boolean).join('\n');
   }
 
-  /** 轮到 AI(闲家):下注或保险决定,推 flush 事件。 */
+  /** 轮到 AI(闲家):下注或保险决定,推 flush 事件。本次挂载第一次下注时顺带提一句基本策略表在哪。 */
   private notifyBettingTurn(): void {
     const mt = this.mt();
     const bj = this.state!.blackjack!;
+    let chartNudge = '';
+    if (!this.rulesReminded.has('blackjack')) {
+      this.rulesReminded.add('blackjack');
+      chartNudge = mt.rulesNudgeBlackjackChart;
+    }
     void this.host?.pushEvent({
       type: 'casino.turn',
       ts: nowIso(this.opts.timezone),
       source: this.id,
       origin: 'internal',
       senderKey: this.id,
-      text: mt.bettingTurn(this.opts.cfg.minBet, this.opts.cfg.maxBet, this.state!.ai.chips, this.state!.player.chips),
+      text: mt.bettingTurn(this.opts.cfg.minBet, this.opts.cfg.maxBet, this.state!.ai.chips, this.state!.player.chips) + chartNudge,
     }, { trigger: 'flush' });
   }
 
@@ -3098,9 +3144,31 @@ export class CasinoWorld implements World {
     }
     if (h.ai.cards.length) lines.push(mt.holdemYourHole(this.cards(h.ai.cards)));
     lines.push(h.community.length ? mt.holdemCommunity(this.cards(h.community)) : mt.holdemCommunityEmpty);
+    lines.push(...this.holdemInsightLines(mt, h.ai.cards, h.community));
     lines.push(h.revealHole && h.ai.cards.length ? mt.holdemOwnerHoleShown(this.cards(h.player.cards)) : h.player.cards.length ? mt.holdemOwnerHoleHidden(h.player.cards.length) : mt.holdemOwnerHoleHidden(2));
     lines.push(mt.holdemStatusChips(state.ai.chips, state.player.chips));
     return lines.join('\n');
+  }
+
+  /** 德州「你现在的牌」:成牌、听牌、翻牌前底牌性质——引擎识别,模型不必在 7 张里自己挑。只用自己的底牌与公共牌。 */
+  private holdemInsightLines(mt: ModelText, hole: readonly Card[], board: readonly Card[]): string[] {
+    if (hole.length !== 2) return [];
+    const insight = holdemInsight(hole, board);
+    const lines: string[] = [];
+    if (insight.made) lines.push(mt.holdemInsightMade(mt.holdemMadeName(insight.made.cat, insight.made.keys.map(pokerRankLabel)), insight.made.playsBoard));
+    if (insight.flushDraw) lines.push(mt.holdemInsightFlushDraw(insight.flushDraw.outs));
+    if (insight.straightDraw) lines.push(mt.holdemInsightStraightDraw(insight.straightDraw.open, insight.straightDraw.outs));
+    if (insight.preflop) lines.push(mt.holdemInsightPreflop(insight.preflop.pair, insight.preflop.suited));
+    return lines;
+  }
+
+  /** 德州自己看得到的牌面(底牌 + 公共牌 + 成牌/听牌):状态查询与轮到你的事件共用同一套写法。 */
+  private holdemOwnBoardLines(mt: ModelText, h: HoldemState): string[] {
+    return [
+      mt.holdemYourHole(this.cards(h.ai.cards)),
+      h.community.length ? mt.holdemCommunity(this.cards(h.community)) : mt.holdemCommunityEmpty,
+      ...this.holdemInsightLines(mt, h.ai.cards, h.community),
+    ];
   }
 
   /** 开一局德州(面板选卡):第一手庄位在{{owner}}那边,之后每手轮换;等主人点「发下一手」。 */
@@ -3200,7 +3268,8 @@ export class CasinoWorld implements World {
       source: this.id,
       origin: 'internal',
       senderKey: this.id,
-      text: text + this.rulesNudge('holdem'),
+      // 牌面直接随事件带出:模型不必先查 casino_table,每步省一次往返。
+      text: `${text}\n${this.holdemOwnBoardLines(mt, h).join('\n')}${this.rulesNudge('holdem')}`,
     }, { trigger: 'flush' });
   }
 

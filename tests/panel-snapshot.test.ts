@@ -45,4 +45,15 @@ describe('panel snapshot mapping', () => {
     expect(snapshot.itembLastResult).toEqual(view.lastResult);
     expect(snapshot.itembHistory).toEqual(view.history);
   });
+  it('道具公开陈列:面板与 AI 状态对称地看到对方手上的道具', () => {
+    const table = newTable(CASINO_DEFAULTS.startChips);
+    table.game = 'itemb';
+    table.itemBlackjack = ibNewState(CASINO_DEFAULTS.startChips, () => 0);
+    table.itemBlackjack.player.items = ['fog'];
+    table.itemBlackjack.ai.items = ['hat', 'goldchip'];
+    const snapshot = snapshotFor(table);
+    expect(snapshot.myItems).toEqual(['fog']);
+    expect(snapshot.oppItems).toEqual(['hat', 'goldchip']);
+    expect(snapshot.oppItemCount).toBe(2);
+  });
 });

@@ -187,9 +187,9 @@ describe('新功能: 配额耗尽/链路中断局间自动脱困', () => {
 });
 
 describe('ENV_PROMPT 瘦身:规则书按需取回(rules 动作 + 首次回合提示)', () => {
-  function mkWorld(): CasinoWorld {
+  function mkWorld(cfgPatch: Partial<typeof CASINO_DEFAULTS> = {}): CasinoWorld {
     const ctx = fakeWorldContext(CASINO, { scratchDir });
-    Object.assign(ctx.cfg, { dealDelayMs: 0 } as Partial<typeof CASINO_DEFAULTS>);
+    Object.assign(ctx.cfg, { dealDelayMs: 0, ...cfgPatch });
     return new CasinoWorld({ cfg: ctx.cfg, timezone: 'Asia/Shanghai', dataDir: ctx.dataDir, botDir: ctx.botDir, rng: () => 0 });
   }
   async function tool(world: CasinoWorld, name: string, args: Record<string, unknown>): Promise<any> {
@@ -211,6 +211,27 @@ describe('ENV_PROMPT 瘦身:规则书按需取回(rules 动作 + 首次回合提
     const idle = await tool(world, 'casino_table', { action: 'rules' });
     expect(idle).toContain('没有进行中的游戏');
     await world.stop();
+  });
+
+  it('casino_table rules:21 点在要点后附按本桌规则算的基本策略表,软 17 补牌的桌规换表', async () => {
+    const world = mkWorld();
+    await world.start(new FakeHost());
+    const text: string = await tool(world, 'casino_table', { action: 'rules', game: 'blackjack' });
+    expect(text).toContain('要点速记');
+    expect(text).toContain('庄家软 17 停牌');
+    // 点数相邻且打法相同的行并成一行;只可能是对子的硬 4、软 12 不单列。
+    expect(text).toContain('硬 5-7 HHHHHHHHHH');
+    expect(text).toContain('硬 8 HHHHDDHHHH');
+    expect(text).toContain('软 18 SSDDDDSSHH');
+    expect(text).toContain('对 A PPPPPPPPPP');
+    expect(text).not.toMatch(/硬 4|软 12/);
+    await world.stop();
+    const hot = mkWorld({ dealerHitsSoft17: true });
+    await hot.start(new FakeHost());
+    const hotter: string = await tool(hot, 'casino_table', { action: 'rules', game: 'blackjack' });
+    expect(hotter).toContain('庄家软 17 也补牌');
+    expect(hotter).toContain('硬 17 rSSSSSSSSS');
+    await hot.stop();
   });
 
   it('声明同步:casino_table 的 action enum 含 rules,描述提到按需取规则', () => {

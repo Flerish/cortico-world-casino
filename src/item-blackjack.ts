@@ -163,6 +163,16 @@ export function ibModifiable(card: IBCard, item: 'lighter' | 'whiskey'): boolean
   return card.value === undefined && card.rank >= 1 && card.rank <= (item === 'lighter' ? 9 : 10);
 }
 
+/** 再抽一张会爆牌的概率(0–1):按牌靴剩余逐张试算;牌靴已空则按整副新牌(与 draw 的重洗一致)。 */
+export function ibBustChance(state: ItemBlackjackState, side: Side): number {
+  const cards = state[side].cards;
+  if (!cards.length || ibHandValue(cards).bust) return cards.length ? 1 : 0;
+  const pool = state.shoe.length ? state.shoe : freshDeck();
+  let bust = 0;
+  for (const card of pool) if (ibHandValue([...cards, card]).bust) bust++;
+  return bust / pool.length;
+}
+
 // ── 工具 ──────────────────────────────────────────────────────────────
 
 const other = (s: Side): Side => (s === 'ai' ? 'player' : 'ai');
@@ -809,6 +819,13 @@ export interface IBView {
   playerCards: Array<{ text: string; total: number | null }>;
   myItems: ItemId[];
   oppItemCount: number;
+  /** 对方手上的道具(规则:道具全程公开陈列,只有用不用保密)。 */
+  oppItems: ItemId[];
+  /** 视角方的合计与软硬、对方明牌合计:模型不擅长心算,由引擎代算。 */
+  myTotal: number | null;
+  mySoft: boolean;
+  oppVisibleTotal: number;
+  oppHiddenCount: number;
   offers: IBOffer[];
   glueChoices: IBCard[] | null;
   raise: { raiser: Side | null; amount: number; cap: number; forced: boolean; bankerBonus: boolean };
@@ -822,9 +839,10 @@ export interface IBView {
 
 /** 生成某方视角。viewer 为 null 时按"公开解说"处理(双方暗牌都不亮)。 */
 export function ibView(state: ItemBlackjackState, viewer: Side | null): IBView {
+  /** 对视角而言这张牌是否盖着(不是自己的、标了隐藏且尚未揭开)。 */
+  const hiddenToViewer = (c: IBCard, side: Side): boolean => viewer !== side && c.hidden === true && !state.revealed;
   const cardsOf = (side: Side) => state[side].cards.map((c) => {
-    const hiddenToViewer = viewer !== side && c.hidden && !state.revealed;
-    return hiddenToViewer
+    return hiddenToViewer(c, side)
       ? { text: '🂠', total: null }
       : { text: formatCard(c) + (c.value !== undefined ? `(${c.value})` : ''), total: ibCardPoints(c) };
   });
@@ -850,6 +868,11 @@ export function ibView(state: ItemBlackjackState, viewer: Side | null): IBView {
     playerCards: cardsOf('player'),
     myItems: viewer ? [...state[viewer].items] : [],
     oppItemCount: viewer ? state[other(viewer)].items.length : 0,
+    oppItems: viewer ? [...state[other(viewer)].items] : [],
+    myTotal: viewer ? ibHandValue(state[viewer].cards).total : null,
+    mySoft: viewer ? ibHandValue(state[viewer].cards).soft : false,
+    oppVisibleTotal: viewer ? state[other(viewer)].cards.reduce((sum, c) => sum + (hiddenToViewer(c, other(viewer)) ? 0 : ibCardPoints(c)), 0) : 0,
+    oppHiddenCount: viewer ? state[other(viewer)].cards.filter((c) => hiddenToViewer(c, other(viewer))).length : 0,
     offers: state.offers.map((o) => ({ ...o })),
     glueChoices: viewer && state.glueChoice[viewer].length ? state.glueChoice[viewer].map((c) => ({ ...c })) : null,
     raise: {

@@ -1663,10 +1663,10 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     cardRow.append(sideBlock(T.itemb.myCards, state.ibPlayerCards, true));
     ibTable.append(cardRow);
 
-    // 道具陈列:自己可见牌名,对方只见数量
+    // 道具陈列:规则是双方道具全程公开(只有用不用保密),两边都看得到对方的道具。
     const itemRow = el('div', 'ib-items');
     itemRow.append(el('div', 'ib-item-line', `${T.itemb.items}:${(state.myItems ?? []).length ? state.myItems!.join('、') : T.itemb.noItems}`));
-    itemRow.append(el('div', 'ib-item-line', T.itemb.oppItems(state.oppItemCount ?? 0)));
+    itemRow.append(el('div', 'ib-item-line', T.itemb.oppItems(state.oppItemCount ?? 0, (state.oppItems ?? []).join('、'))));
     if ((state.privateReceipts ?? []).length) {
       const receipt = el('div', 'ib-receipt');
       receipt.append(el('div', 'ib-side-title', T.itemb.receipt));

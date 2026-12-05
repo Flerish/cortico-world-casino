@@ -10,6 +10,7 @@ import { CasinoWorld } from '../src/world.ts';
 import { CASINO_DEFAULTS, type CasinoConfigSection } from '../src/config.ts';
 import { newHoldemState, newSeat, type BlackjackState, type HoldemState, type OldMaidState, type TableState } from '../src/table.ts';
 import { loadTable } from '../src/table-store.ts';
+import { readOwnerLabel } from '../src/model-text.ts';
 import type { Card } from '../src/cards.ts';
 import { FakeHost } from './helpers/fake-host.ts';
 
@@ -174,6 +175,61 @@ describe('Casino World(21 点 + 抽鬼牌)', () => {
       expect(settled).toHaveLength(1);
       expect(settled[0]).toMatchObject({ ts: expect.any(String), source: world.id, origin: 'internal', senderKey: world.id });
       expect(host.pushOpts[host.events.indexOf(settled[0]!)]).toEqual({ trigger: 'debounce' });
+    } finally {
+      await world.stop();
+    }
+  });
+
+  it('道具版:状态与结算按座位点名,不拿庄/闲当座位代称', async () => {
+    const world = worldWith(zeroRng);
+    const host = new FakeHost();
+    await world.start(host);
+    try {
+      const owner = readOwnerLabel(join(scratchDir, 'no-such-bot'), 'zh');
+      await act(world, 'newgame', { game: 'itemb' });
+      // zeroRng 开局 AI 坐庄:状态应直接说「庄家:你」。
+      expect(await tool(world, 'casino_itemb', { action: 'status' })).toContain('庄家:你;');
+      // 改成主人坐庄、AI 做闲家,再由主人弃牌:赢家是不坐庄的 AI。
+      (world as unknown as { state: { itemBlackjack: { banker: 'ai' | 'player' } } | null }).state!.itemBlackjack.banker = 'player';
+      const status = await tool(world, 'casino_itemb', { action: 'status' });
+      expect(status).toContain(`庄家:${owner};`);
+      expect(status).not.toMatch(/庄家:(庄家|闲家)/);
+      await act(world, 'ib-decide', { choice: 'fold' });
+      await tool(world, 'casino_itemb', { action: 'decide', choice: 'stand' });
+      const settled = host.events.filter((event) => event.type === 'itemb.result');
+      expect(settled).toHaveLength(1);
+      expect(settled[0]!.text).toContain('你 赢下');
+      expect(settled[0]!.text).not.toMatch(/第 庄家|庄家 赢下/);
+    } finally {
+      await world.stop();
+    }
+  });
+
+  it('道具版:状态给出合计、爆牌率、双方道具与加注/跟注金额;轮到你的事件自带局面', async () => {
+    const world = worldWith(zeroRng);
+    const host = new FakeHost();
+    await world.start(host);
+    try {
+      await act(world, 'newgame', { game: 'itemb' });
+      const status = await tool(world, 'casino_itemb', { action: 'status' });
+      expect(status).toContain('你的合计:');
+      expect(status).toMatch(/再抽一张会爆牌的概率:\d+%/);
+      // 规则:道具全程公开陈列——双方手上的道具都点名。
+      expect(status).toMatch(/你的道具:.+/);
+      expect(status).toMatch(/对方手上的道具\(公开陈列\):.+/);
+      expect(status).toMatch(/对方明牌合计:\d+/);
+      // 事件直接带局面:模型不必先调 status。
+      const turn = host.events.filter((event) => event.type === 'itemb.turn').at(-1)!;
+      expect(turn.text).toContain('你的合计:');
+      expect(turn.text).not.toContain('先用 casino_itemb 的 status');
+      // 主人坐庄:双方停牌、不用道具后主人先加注,AI 作为被加注方要知道跟多少。
+      (world as unknown as { state: { itemBlackjack: { banker: 'ai' | 'player' } } | null }).state!.itemBlackjack.banker = 'player';
+      await act(world, 'ib-decide', { choice: 'stand' });
+      await tool(world, 'casino_itemb', { action: 'decide', choice: 'stand' });
+      await act(world, 'ib-use', { uses: [] });
+      await tool(world, 'casino_itemb', { action: 'use', uses: [] });
+      await act(world, 'ib-raise', { amount: 20 });
+      expect(await tool(world, 'casino_itemb', { action: 'status' })).toContain('需跟:20(你的筹码 990,');
     } finally {
       await world.stop();
     }
@@ -494,6 +550,31 @@ describe('Casino World(21 点 + 抽鬼牌)', () => {
     await world.start(new FakeHost());
     const status = await tool(world, 'casino_bank', { action: 'status' });
     expect(status).toContain('Your balance: 1000');
+    // 21 点规则书里的策略表也走英文表。
+    const rules = await tool(world, 'casino_table', { action: 'rules', game: 'blackjack' });
+    expect(rules).toContain('dealer stands on soft 17');
+    expect(rules).toContain('hard 5-7 HHHHHHHHHH');
+    expect(rules).toContain('pair A PPPPPPPPPP');
+    await world.stop();
+  });
+
+  it('21 点:AI 当闲家第一次被叫到下注时,顺带提一句基本策略表在规则书里;之后不再提', async () => {
+    const world = worldWith(zeroRng);
+    const host = new FakeHost();
+    await world.start(host);
+    await act(world, 'newgame', { game: 'blackjack', dealer: 'player' });
+    const mentions = () => host.events.filter((e) => e.type === 'casino.turn' && e.text.includes('基本策略表'));
+    expect(mentions()).toHaveLength(1);
+    expect(mentions()[0]!.text).toContain("casino_table 的 rules 动作(game:\"blackjack\")");
+    // 回到大厅再重开一局、又轮到 AI 下注:提示不重复。
+    await act(world, 'leave');
+    await act(world, 'newgame', { game: 'blackjack', dealer: 'player' });
+    expect(host.events.filter((e) => e.type === 'casino.turn')).toHaveLength(2);
+    expect(mentions()).toHaveLength(1);
+    // AI 坐庄的那一局轮不到 AI 下注,本来就没有这条事件。
+    await act(world, 'leave');
+    await act(world, 'newgame', { game: 'blackjack', dealer: 'ai' });
+    expect(host.events.filter((e) => e.type === 'casino.turn')).toHaveLength(2);
     await world.stop();
   });
 
@@ -604,6 +685,36 @@ describe('Casino World(21 点 + 抽鬼牌)', () => {
   });
 
   // ── 德州扑克 ──
+
+  it('德州:状态与轮到你的事件都写明成牌/听牌,事件自带底牌与公共牌', async () => {
+    rigTable({});
+    const world = worldWith(zeroRng);
+    const host = new FakeHost();
+    await world.start(host);
+    try {
+      await act(world, 'newgame', { game: 'holdem' });
+      await act(world, 'deal');
+      const h = (world as unknown as { state: { holdem: HoldemState } | null }).state!.holdem;
+      // 翻牌前:只报底牌性质。
+      h.ai.cards = [card(1, 0), card(13, 1)];
+      expect(await tool(world, 'casino_table', { action: 'status' })).toContain('翻牌前:杂色底牌。');
+      // 翻牌:一对 A,外加四张红心的同花听牌。
+      h.community = [card(1, 1), card(9, 1), card(4, 1)];
+      const status = await tool(world, 'casino_table', { action: 'status' });
+      expect(status).toContain('你现在的成牌:一对 A');
+      expect(status).toContain('同花听牌:再来一张同花色就成同花(还有约 9 张能成)。');
+      // 轮到 AI:事件直接带底牌、公共牌与成牌。
+      h.toAct = 'ai';
+      (world as unknown as { notifyHoldemTurn(): void }).notifyHoldemTurn();
+      const turn = host.events.filter((event) => event.type === 'holdem.turn').at(-1)!;
+      expect(turn.text).toContain('你的底牌:');
+      expect(turn.text).toContain('公共牌:');
+      expect(turn.text).toContain('你现在的成牌:一对 A');
+      expect(turn.text).not.toContain('先用 casino_table');
+    } finally {
+      await world.stop();
+    }
+  });
 
   it('德州:开新局等发牌;发手后自动下盲注,庄位先行动,快照不下发 AI 底牌', async () => {
     rigTable({});

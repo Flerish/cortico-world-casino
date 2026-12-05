@@ -227,13 +227,13 @@ const zh = {
   holdemNewHand: (round: number, sb: number, bb: number, buttonLabel: string) =>
     `德州第 ${round} 手开始:盲注 ${sb}/${bb},庄位(小盲)在${buttonLabel}。`,
   holdemTurnNotify: (round: number, phase: string, pot: number, toCall: number, minTo: number) =>
-    `轮到你在德州扑克行动(第 ${round} 手,${phase}):底池 ${pot},要跟 ${toCall},最小加注到 ${minTo}。先用 casino_table 看你的底牌与牌面,再用 holdem_act 行动(fold / check / call / bet / raise;bet、raise 必须带 amount:bet 是下注额,raise 是本街投入到的总额)。`,
+    `轮到你在德州扑克行动(第 ${round} 手,${phase}):底池 ${pot},要跟 ${toCall},最小加注到 ${minTo}。底牌与牌面见下,直接用 holdem_act 行动(fold / check / call / bet / raise;bet、raise 必须带 amount:bet 是下注额,raise 是本街投入到的总额)。`,
   holdemTurnNotifyRaiseClosed: (round: number, phase: string, pot: number, toCall: number, cap: number) =>
-    `轮到你在德州扑克行动(第 ${round} 手,${phase}):底池 ${pot},要跟 ${toCall};本街注额已达封顶 ${cap},不能常规加注,只能跟注或弃牌(筹码不足时全押跟注即可)。先用 casino_table 看你的底牌与牌面,再用 holdem_act 行动(fold / check / call)。`,
+    `轮到你在德州扑克行动(第 ${round} 手,${phase}):底池 ${pot},要跟 ${toCall};本街注额已达封顶 ${cap},不能常规加注,只能跟注或弃牌(筹码不足时全押跟注即可)。底牌与牌面见下,直接用 holdem_act 行动(fold / check / call)。`,
   holdemTurnNotifyAllinOnly: (round: number, phase: string, pot: number, toCall: number, allinTo: number) =>
-    `轮到你在德州扑克行动(第 ${round} 手,${phase}):底池 ${pot},要跟 ${toCall};常规加注的最小额度已超过单街封顶,要加注只能不足额全押到 ${allinTo},否则只能跟注或弃牌。先用 casino_table 看你的底牌与牌面,再用 holdem_act 行动(fold / check / call / raise 到 ${allinTo} 即全押)。`,
+    `轮到你在德州扑克行动(第 ${round} 手,${phase}):底池 ${pot},要跟 ${toCall};常规加注的最小额度已超过单街封顶,要加注只能不足额全押到 ${allinTo},否则只能跟注或弃牌。底牌与牌面见下,直接用 holdem_act 行动(fold / check / call / raise 到 ${allinTo} 即全押)。`,
   holdemTurnNotifyFaceAllin: (round: number, phase: string, pot: number, toCall: number) =>
-    `轮到你在德州扑克行动(第 ${round} 手,${phase}):底池 ${pot},要跟 ${toCall};对方已全押,只能跟注或弃牌。先用 casino_table 看你的底牌与牌面,再用 holdem_act 行动(fold / call)。`,
+    `轮到你在德州扑克行动(第 ${round} 手,${phase}):底池 ${pot},要跟 ${toCall};对方已全押,只能跟注或弃牌。底牌与牌面见下,直接用 holdem_act 行动(fold / call)。`,
   holdemRaiseCapClosed: (cap: number) =>
     `本街注额已达封顶 ${cap},不能常规加注;只能跟注、弃牌,或不足额全押(raise 到你的全部余额)。`,
   holdemActReceipt: (actionText: string, cards: string, community: string, pot: string, next: string) =>
@@ -246,6 +246,11 @@ const zh = {
   holdemResultShowdown: (round: number, yourMade: string, ownerMade: string, board: string, winnerLabel: string, pot: number, delta: string, aiChips: number, ownerChips: number) =>
     `第 ${round} 手摊牌:你 ${yourMade},{{owner}} ${ownerMade};牌面 ${board}。${winnerLabel}底池 ${pot}(${delta})。筹码:你 ${aiChips} — {{owner}} ${ownerChips}。`,
   holdemYouWinPot: '你赢下',
+  // 「你现在的牌」:成牌与听牌由引擎识别(模型在 7 张里挑最强 5 张、数听牌张数容易出错)。
+  holdemInsightMade: (name: string, playsBoard: boolean) => `你现在的成牌:${name}${playsBoard ? '(与公共牌相同,对手也有同样的牌)' : ''}。`,
+  holdemInsightFlushDraw: (outs: number) => `同花听牌:再来一张同花色就成同花(还有约 ${outs} 张能成)。`,
+  holdemInsightStraightDraw: (open: boolean, outs: number) => `${open ? '两头顺听牌' : '卡顺听牌'}:再来一张就成顺子(还有约 ${outs} 张能成)。`,
+  holdemInsightPreflop: (pair: boolean, suited: boolean) => `翻牌前:${pair ? '口袋对子' : suited ? '同花底牌' : '杂色底牌'}。`,
   holdemOwnerWinsPot: '{{owner}}赢下',
   holdemSplitPot: '双方平分',
   holdemSplitNote: '(平分底池)',
@@ -274,7 +279,17 @@ const zh = {
   statusPausedGames: (names: string) => `桌上还有没打完的对局:${names}。主人在面板上打开对应游戏时可以继续或重新开始。`,
   errNothingToResume: '那个游戏没有可以继续的对局。',
   // ── 玩法全书(按需读,不常驻 system 前缀):由 casino_table 的 rules 动作取回 ──
-  rulesBlackjackBrief: '21 点的完整规则在你的环境提示词里(常驻),无需另取;要点速记:闲家先动,可 bet/hit/stand/double/split/insurance/surrender;庄家按引擎死规则打(17 停);黑杰克 1.5 倍。',
+  rulesBlackjackBrief: '21 点的完整规则在你的环境提示词里(常驻),这里不再重复;要点速记:闲家先动,可 bet/hit/stand/double/split/insurance/surrender;庄家按引擎死规则打(不足 17 必补);黑杰克 1.5 倍。',
+  // ── 21 点基本策略表:随规则书按需取;表由 blackjack-strategy.ts 按桌规算出,嵌在 blackjack-chart.ts ──
+  rulesNudgeBlackjackChart: ' 基本策略表(按本桌规则算好的)不在常驻提示里:用 casino_table 的 rules 动作(game:"blackjack")取一次,要牌/停牌/加倍/分牌/投降该选哪个都查得到。',
+  rulesBlackjackChartTitle: (dealer: string) => `【21 点基本策略表】按本桌规则算出:单副牌,${dealer};任意两张可加倍(分牌后也可以),同点对子只能分一次,投降只在起手、没分过牌的那一手。`,
+  rulesBlackjackChartDealerStand: '庄家软 17 停牌',
+  rulesBlackjackChartDealerHit: '庄家软 17 也补牌',
+  rulesBlackjackChartLegend: '列 = 庄家明牌 A 2 3 4 5 6 7 8 9 10。H 要牌,S 停牌,D 加倍,P 分牌,R 投降(不能投降时改为要牌),r 投降(不能投降时改为停牌)。',
+  rulesBlackjackChartHow: '起手两张同点,先看「对」行;有 A 记 11 的,看「软」行;其余看「硬」行(点数)。要过一张牌之后只看「硬」「软」行,那时已经不能加倍、分牌。',
+  rulesBlackjackChartHard: '硬',
+  rulesBlackjackChartSoft: '软',
+  rulesBlackjackChartPair: '对',
   rulesNoGameOnTable: '桌上现在没有进行中的游戏。先在面板开局,或带 game 参数(blackjack/oldmaid/holdem/hanafuda)再查。',
   rulesNudgeTail: (game: string) => ` 规则书不在本消息里:这是你本次运行第一次玩${game === 'oldmaid' ? '抽鬼牌' : game === 'holdem' ? '德州扑克' : game === 'itemb' ? '21点道具版' : '花札'}——开局前用 casino_table 的 rules 动作(game:'${game}')取一次完整规则,之后照常玩。`,
   rulesOldMaid: '点「抽鬼牌」开局:整副 52 张洗匀后,先随机藏起一张,谁也不给——它同点的同伴就成了「鬼牌」,藏在牌局里,双方都不知道鬼牌是哪张。剩下的 51 张轮流发完,双方先弃掉手里成对的牌,之后轮流传抽:轮到你时用 `oldmaid_draw` 从{{owner}}手中随机抽一张,抽到的牌与自己手牌同点就立刻成对弃掉;{{owner}}的回合则在面板上点你的一张背面牌抽走——他挑哪个位置、抽走了什么,你都不知道,只会看到自己的手牌少了一张。谁先把手抽空谁赢,最后剩在输家手里的必然是那张同点落单的鬼牌;终局时桌上会亮出开局藏的那张牌,一局的心理战就此揭晓。桌面中间会展示最近弃掉的对子,可以据此推理{{owner}}手里还留着什么、鬼牌落在谁那边;弃牌堆里没出现过的点数才可疑。结束后手牌与弃对留在桌上,下一局重新藏牌、重新发。',
@@ -286,17 +301,26 @@ const zh = {
   // ── 21点道具版(itemb) ──
   statusGameItemb: '【21点道具版】',
   rulesItemb: `点「21点道具版」开局——这是比普通 21 点更凶的赌桌:每局开局抽签定庄闲(各一半),第 N 局双方各往注金池投 10×N 筹码(逐局递增),一方筹码清零整场结束。双方各发两张:一张明牌全场可见,一张暗牌只有自己能看(对局结束才揭开)。首局双方各免费得 1 件道具;第 2 局起,每局抽牌前桌面陈列 3 件道具,你可用 \`casino_itemb\` 的 buy 一次买 1–3 件(也可不买),手上最多同时持 3 件,超了用 discard 弃掉。道具全程公开陈列,但**用不用、用哪件完全保密**。每个决策周期:双方同时密封提交抽/停/弃(draw/stand/fold)——**有人弃牌,这一手直接判他输、注金池归对方、不开牌也不用道具**;没人弃则各自按选择抽牌(抽到的牌默认公开),接着进入道具阶段:双方各用 0–2 件道具(用 use,密封),收齐后按**庄家优先**判定,庄家道具若把闲家打成爆牌,闲家的道具照常消耗但无效。道具用完开牌(照明牌与新抽的牌,暗牌仍盖),然后进入加注环节:庄家先选加注(10 到 min(2×本局底注, 自己筹码))或放弃(pass),庄家放弃才轮到闲家;被加注方跟注(call,不够则全部押上 all-in、本周期不再加注)或不跟(foldToRaise,注金池归加注方)。每次开牌最多一轮加注。双方都停牌或有人爆牌→揭暗牌结算;**点数相同庄家判负**;双方同时爆牌则注金池滚存下一局。道具 10 件:20 档迷雾(本次抽的牌盖暗)、蜡烛(下局底注−10)、刮刮乐(随机 0–50);40 档打火机(一张牌+1,对 10 及以上无效)、威士忌(一张牌−1,对 10 以上无效、10 可减成 9)、大乐透(0–100)、放大镜(看对方一张暗牌,内容只有你知道、永不公开);80 档胶水(本次抽牌重抽两张选一)、魔术帽(按位置跟对方换一张牌,改造跟着牌走,换来的牌你能看见)、黄金筹码(本回合庄家必加≥100;你若坐庄则加注=100+你的加注量,你若为闲可无视本次跟注)。用 \`casino_itemb\` 的 rules 可随时取这份全文。`,
-  itembTurnNotify: (action: string) => `轮到你在 21 点道具版行动了(${action})。先用 casino_itemb 的 status 看桌面,再提交你的选择。`,
-  itembStatusHead: (round: number, banker: string, baseBet: number, pot: number) => `第 ${round} 局;庄家:${banker};本局底注 ${baseBet};注金池 ${pot}。`,
+  itembTurnNotify: (action: string) => `轮到你在 21 点道具版行动了(${action})。局面见下,直接用 casino_itemb 提交。`,
+  // 道具版每局随机定庄:座位用「你 / {{owner}}」点名,庄家/闲家只是本局角色,不能当座位代称。
+  itembStatusHead: (round: number, bankerIsYou: boolean, baseBet: number, pot: number) => `第 ${round} 局;庄家:${bankerIsYou ? '你' : '{{owner}}'};本局底注 ${baseBet};注金池 ${pot}。`,
   itembStatusChips: (ai: number, player: number) => `筹码:你 ${ai} — {{owner}} ${player}。`,
   itembStatusCards: (mine: string, opp: string) => `你的牌:${mine};对方明牌:${opp}(暗牌进行中不亮)。`,
-  itembStatusItems: (mine: string, oppCount: number) => `你的道具:${mine};对方持有 ${oppCount} 件(公开陈列)。`,
+  itembStatusTotal: (total: number, soft: boolean, bust: boolean) => `你的合计:${total}${soft ? '(软:其中一张 A 可按 11 计)' : ''}${bust ? ',已爆牌' : ''}。`,
+  itembStatusOppTotal: (total: number, hidden: number) => hidden > 0 ? `对方明牌合计:${total}(另有 ${hidden} 张暗牌未亮)。` : `对方明牌合计:${total}(没有未亮的牌)。`,
+  itembStatusBust: (pct: number) => `再抽一张会爆牌的概率:${pct}%(按牌靴剩余精确计算)。`,
+  itembStatusItems: (mine: string, opp: string) => `你的道具:${mine || '无'};对方手上的道具(公开陈列):${opp || '无'}。`,
+  // 加注/跟注只在该轮到谁时出现:金额、上限与黄金筹码的强制都由引擎给出,不让模型自己推。
+  itembStatusRaise: (cap: number, forced: boolean, bankerBonus: boolean) => forced
+    ? `加注:黄金筹码生效,你必须加注——声明 10–${cap},实际投入${bankerBonus ? '是 100 加你的声明额' : '不低于 100'}(至多你的全部筹码)。`
+    : `加注:可加 10–${cap},或放弃不加(放弃后由对方决定加不加)。`,
+  itembStatusCall: (amount: number, chips: number, pot: number) => `需跟:${amount}(你的筹码 ${chips},不够则全部押上算全押)。不跟则本局注金池 ${pot} 归对方;足额跟注后底池为 ${pot + amount}。`,
   itembStatusTurn: '轮到你:用 casino_itemb 提交。',
   itembStatusWait: '等对方提交。',
   itembBuyOk: (names: string, cost: number) => `买下 ${names},花了 ${cost} 筹码。`,
   itembDiscardOk: (name: string) => `弃掉 ${name}。`,
   itembCommitOk: (phase: string) => `${phase}已密封提交,等对方。`,
-  itembResult: (winner: string, reason: string, pot: number, ai: number, player: number) => `第 ${winner} 赢下 ${pot} 筹码(${reason})。筹码:你 ${ai} — {{owner}} ${player}。`,
+  itembResult: (youWin: boolean, reason: string, pot: number, ai: number, player: number) => `${youWin ? '你' : '{{owner}}'} 赢下 ${pot} 筹码(${reason})。筹码:你 ${ai} — {{owner}} ${player}。`,
   itembCarry: (pot: number) => `双方同时爆牌,${pot} 筹码滚存下一局。`,
   itembMatchOver: (winner: string) => `整场结束:${winner}。面板可再来一场。`,
   itembErrPhase: (want: string) => `现在是${want}阶段,别的动作要等轮到。`,
@@ -509,13 +533,13 @@ const en: ModelText = {
   holdemNewHand: (round, sb, bb, buttonLabel) =>
     `Hold'em hand ${round} begins: blinds ${sb}/${bb}, the button (small blind) is with ${buttonLabel}.`,
   holdemTurnNotify: (round, phase, pot, toCall, minTo) =>
-    `Your turn to act in Hold'em (hand ${round}, ${phase}): pot ${pot}, to call ${toCall}, minimum raise to ${minTo}. Check casino_table for your hole cards and the board first, then act with holdem_act (fold / check / call / bet / raise; bet and raise take amount: for bet it is the stake, for raise it is the street total to raise to).`,
+    `Your turn to act in Hold'em (hand ${round}, ${phase}): pot ${pot}, to call ${toCall}, minimum raise to ${minTo}. Your hole cards and the board are below - act with holdem_act (fold / check / call / bet / raise; bet and raise take amount: for bet it is the stake, for raise it is the street total to raise to).`,
   holdemTurnNotifyRaiseClosed: (round, phase, pot, toCall, cap) =>
-    `Your turn to act in Hold'em (hand ${round}, ${phase}): pot ${pot}, to call ${toCall}; this street has reached the cap of ${cap}, so no regular raise is possible — call or fold (a short all-in call is fine if short-stacked). Check casino_table for your hole cards first, then act with holdem_act (fold / check / call).`,
+    `Your turn to act in Hold'em (hand ${round}, ${phase}): pot ${pot}, to call ${toCall}; this street has reached the cap of ${cap}, so no regular raise is possible — call or fold (a short all-in call is fine if short-stacked). Your hole cards and the board are below - act with holdem_act (fold / check / call).`,
   holdemTurnNotifyAllinOnly: (round, phase, pot, toCall, allinTo) =>
-    `Your turn to act in Hold'em (hand ${round}, ${phase}): pot ${pot}, to call ${toCall}; the minimum regular raise exceeds the street cap, so raising is only possible as a short all-in to ${allinTo} — otherwise call or fold. Check casino_table for your hole cards first, then act with holdem_act (fold / check / call, or raise to ${allinTo} to shove).`,
+    `Your turn to act in Hold'em (hand ${round}, ${phase}): pot ${pot}, to call ${toCall}; the minimum regular raise exceeds the street cap, so raising is only possible as a short all-in to ${allinTo} — otherwise call or fold. Your hole cards and the board are below - act with holdem_act (fold / check / call, or raise to ${allinTo} to shove).`,
   holdemTurnNotifyFaceAllin: (round, phase, pot, toCall) =>
-    `Your turn to act in Hold'em (hand ${round}, ${phase}): pot ${pot}, to call ${toCall}; the opponent is all-in, so only call or fold. Check casino_table for your hole cards first, then act with holdem_act (fold / call).`,
+    `Your turn to act in Hold'em (hand ${round}, ${phase}): pot ${pot}, to call ${toCall}; the opponent is all-in, so only call or fold. Your hole cards and the board are below - act with holdem_act (fold / call).`,
   holdemRaiseCapClosed: (cap) =>
     `This street has reached the cap of ${cap}; no regular raise. Call, fold, or shove by raising to your full remaining stack.`,
   holdemActReceipt: (actionText, cards, community, pot, next) =>
@@ -528,6 +552,10 @@ const en: ModelText = {
   holdemResultShowdown: (round, yourMade, ownerMade, board, winnerLabel, pot, delta, aiChips, ownerChips) =>
     `Hand ${round} showdown: you hold ${yourMade}, {{owner}} ${ownerMade}; board ${board}. ${winnerLabel} the pot of ${pot} (${delta}). Chips: you ${aiChips} — {{owner}} ${ownerChips}.`,
   holdemYouWinPot: 'you take',
+  holdemInsightMade: (name, playsBoard) => `Your current hand: ${name}${playsBoard ? ' (the same as the board - your opponent has it too)' : ''}.`,
+  holdemInsightFlushDraw: (outs) => `Flush draw: one more card of that suit makes a flush (about ${outs} cards complete it).`,
+  holdemInsightStraightDraw: (open, outs) => `${open ? 'Open-ended straight draw' : 'Inside straight draw'}: one more card makes a straight (about ${outs} cards complete it).`,
+  holdemInsightPreflop: (pair, suited) => `Pre-flop: ${pair ? 'a pocket pair' : suited ? 'suited hole cards' : 'offsuit hole cards'}.`,
   holdemOwnerWinsPot: '{{owner}} takes',
   holdemSplitPot: 'the pot is split',
   holdemSplitNote: ' (split pot)',
@@ -554,7 +582,17 @@ const en: ModelText = {
   sessionArchived: (game, rounds, winnerLabel) => `The owner chose not to continue; the unfinished ${game} was voided and archived (${rounds} hand(s)/game(s), by chips ${winnerLabel}); chips were not reset. Nothing to review there — they started a fresh game.`,
   statusPausedGames: (names) => `There are unfinished games on the table: ${names}. When the owner opens one on the panel they can continue it or start over.`,
   errNothingToResume: 'There is no saved game to continue for that one.',
-  rulesBlackjackBrief: 'Blackjack rules live in your environment prompt (always on) - no need to fetch; memo: player acts first (bet/hit/stand/double/split/insurance/surrender), the dealer follows fixed engine rules (stand on 17), blackjack pays 1.5x.',
+  rulesBlackjackBrief: 'Blackjack rules live in your environment prompt (always on) and are not repeated here; memo: player acts first (bet/hit/stand/double/split/insurance/surrender), the dealer follows fixed engine rules (hits below 17), blackjack pays 1.5x.',
+  // ── Blackjack basic-strategy chart: fetched on demand with the rulebook; computed by blackjack-strategy.ts, embedded in blackjack-chart.ts ──
+  rulesNudgeBlackjackChart: ' The basic-strategy chart computed for this table is not in your always-on prompt - fetch it once via casino_table action=rules (game:"blackjack"); it tells you when to hit, stand, double, split or surrender.',
+  rulesBlackjackChartTitle: (dealer: string) => `[Blackjack basic strategy] Computed for this table's rules: single deck, ${dealer}; double on any two cards (after a split too), a pair may be split once, late surrender only on the unsplit first hand.`,
+  rulesBlackjackChartDealerStand: 'dealer stands on soft 17',
+  rulesBlackjackChartDealerHit: 'dealer hits soft 17',
+  rulesBlackjackChartLegend: 'Columns = dealer upcard A 2 3 4 5 6 7 8 9 10. H hit, S stand, D double, P split, R surrender (hit if surrender is unavailable), r surrender (stand if surrender is unavailable).',
+  rulesBlackjackChartHow: 'Two equal cards: check the "pair" row first; an ace counted as 11: the "soft" row; otherwise the "hard" row (total). After a hit only the hard/soft rows apply - doubling and splitting are gone.',
+  rulesBlackjackChartHard: 'hard',
+  rulesBlackjackChartSoft: 'soft',
+  rulesBlackjackChartPair: 'pair',
   rulesNoGameOnTable: 'No game is on the table right now. Start one on the panel, or pass game=blackjack/oldmaid/holdem/hanafuda.',
   rulesNudgeTail: (game: string) => ` The rulebook is not in this message: first time you play ${game === 'itemb' ? 'Item Blackjack' : game} this session - fetch it once via casino_table action=rules (game:'${game}') before deciding.`,
   rulesOldMaid: "Tap Old Maid to start: a full 52-card deck is shuffled and one card is hidden away before anything else — its rank-mate becomes the \"Old Maid\" lurking in the game, and neither side knows which card it is. The remaining 51 cards are dealt around and both sides discard their pairs first; then you take turns drawing. On your turn use `oldmaid_draw` to take a random card from {{owner}}'s hand — a drawn card pairs with your own by rank and the pair is discarded immediately. On {{owner}}'s turn they click one of your face-down cards on the panel and take it — which position they picked and what it was, you never learn; you only see your hand shrink. Whoever empties their hand first wins; the loser is inevitably left holding that lone rank-mate — the Old Maid. When the hand ends, the hidden card is revealed and the bluffing game is settled. The discards pile shows the latest pairs: use it to reason about what {{owner}} still holds and where the Old Maid sits — only ranks never seen in the discards are suspects. When the hand ends the cards stay on the table until the next deal, which hides a new card and reshuffles.",
@@ -566,17 +604,24 @@ const en: ModelText = {
   // ── Item Blackjack (itemb) ──
   statusGameItemb: '[Item Blackjack]',
   rulesItemb: `Tap "Item Blackjack" for a meaner table: each round coin-flips who is banker (50/50), and on round N both sides put 10×N chips into the pot (escalating); the match ends when a side hits zero. Two cards each: one face up for all, one face down only you can see (revealed when the hand ends). Round 1 gives both sides one free item; from round 2 on, three items are displayed before drawing — use \`casino_itemb\` buy to grab 1–3 at once (or pass), hold at most 3, discard extras. Items are public on the table, but **whether and which you use is secret**. Each decision cycle: both sides seal-submit draw/stand/fold — **a fold loses instantly, the pot goes to the other side, no reveal and no items**; otherwise each draws per choice (new cards are face up), then the item phase: use 0–2 items (use, sealed), and after both submit they resolve **banker first** — a banker item that busts the player leaves the player's items consumed but void. Then reveal (up-cards and new draws; the hole stays down), then betting: banker first raises (10 to min(2×base bet, own chips)) or passes, then the player if they passed; the raiser's target may call (short stack means all-in, betting locked this cycle) or foldToRaise (pot to the raiser). One raise round per reveal. Both stand or a bust → reveal holes and settle; **ties go to the player (banker loses)**; both bust → pot carries to the next round. Ten items: tier 20 fog (hide your drawn card), candle (−10 next-round base bet), scratch (random 0–50); tier 40 lighter (+1 to a card, void on 10+), whiskey (−1, void above 10 — 10 can drop to 9), lottery (0–100), magnifier (peek one opponent hole card — only you see it, never public); tier 80 glue (redraw two, keep one), hat (swap by position with an opponent card, modifiers follow the card, the swapped-in card becomes visible to its new owner), goldchip (banker must raise ≥100; as banker your raise is 100+your amount, as player you may ignore the call). Use \`casino_itemb\` rules any time for this text.`,
-  itembTurnNotify: (action) => `Your Item Blackjack turn (${action}). Read the table with casino_itemb status, then submit.`,
-  itembStatusHead: (round, banker, baseBet, pot) => `Round ${round}; banker: ${banker}; base bet ${baseBet}; pot ${pot}.`,
+  itembTurnNotify: (action) => `Your Item Blackjack turn (${action}). The table is below - submit with casino_itemb.`,
+  itembStatusHead: (round, bankerIsYou, baseBet, pot) => `Round ${round}; banker: ${bankerIsYou ? 'you' : '{{owner}}'}; base bet ${baseBet}; pot ${pot}.`,
   itembStatusChips: (ai, player) => `Chips: you ${ai} — {{owner}} ${player}.`,
   itembStatusCards: (mine, opp) => `Your cards: ${mine}; opponent up-cards: ${opp} (hole hidden during play).`,
-  itembStatusItems: (mine, oppCount) => `Your items: ${mine}; opponent holds ${oppCount} (public on table).`,
+  itembStatusItems: (mine, opp) => `Your items: ${mine || 'none'}; opponent's items (public on the table): ${opp || 'none'}.`,
+  itembStatusTotal: (total, soft, bust) => `Your total: ${total}${soft ? ' (soft: an Ace can count as 11)' : ''}${bust ? ', bust' : ''}.`,
+  itembStatusOppTotal: (total, hidden) => hidden > 0 ? `Opponent up-card total: ${total} (plus ${hidden} hole card(s) still hidden).` : `Opponent up-card total: ${total} (nothing left hidden).`,
+  itembStatusBust: (pct) => `Chance of busting on the next draw: ${pct}% (exact, from the cards left in the shoe).`,
+  itembStatusRaise: (cap, forced, bankerBonus) => forced
+    ? `Raise: the gold chip forces you to raise - declare 10-${cap}; you actually put in ${bankerBonus ? '100 plus your declared amount' : 'at least 100'}, up to all your chips.`
+    : `Raise: you may raise 10-${cap} or pass (passing hands the choice to the opponent).`,
+  itembStatusCall: (amount, chips, pot) => `To call: ${amount} (your chips: ${chips}; if short, you go all-in). Folding gives the pot (${pot}) to the raiser; the pot after a full call is ${pot + amount}.`,
   itembStatusTurn: 'Your turn: submit with casino_itemb.',
   itembStatusWait: 'Waiting for the opponent to submit.',
   itembBuyOk: (names, cost) => `Bought ${names} for ${cost} chips.`,
   itembDiscardOk: (name) => `Discarded ${name}.`,
   itembCommitOk: (phase) => `${phase} sealed and submitted; waiting for the opponent.`,
-  itembResult: (winner, reason, pot, ai, player) => `${winner} wins ${pot} chips (${reason}). Chips: you ${ai} — {{owner}} ${player}.`,
+  itembResult: (youWin, reason, pot, ai, player) => `${youWin ? 'You win' : '{{Owner}} wins'} ${pot} chips (${reason}). Chips: you ${ai} — {{owner}} ${player}.`,
   itembCarry: (pot) => `Both bust; ${pot} chips carry to the next round.`,
   itembMatchOver: (winner) => `Match over: ${winner}. Start again from the panel.`,
   itembErrPhase: (want) => `Now in the ${want} phase; other moves must wait.`,

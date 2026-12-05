@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ibApplyAction, ibDiscard, ibNewState, ibCommitDecision, ibCommitItems, ibPickGlue, ibBuy, ibSkipShop,
+  ibApplyAction, ibBustChance, ibDiscard, ibNewState, ibCommitDecision, ibCommitItems, ibPickGlue, ibBuy, ibSkipShop,
   ibNextRound, ibRaise, ibCall, ibView, ibCardPoints, ibHandValue, ibModifiable,
   ITEM_DEFS, type IBCard, type ItemBlackjackState, type Side,
 } from '../src/item-blackjack.ts';
@@ -300,5 +300,42 @@ describe('21点道具版 · 复检回归', () => {
     s.offers = [{ item: 'fog', price: 20 }];
     expect(ibBuy(s, 'ai', ['fog'])).toBeNull();
     expect(s.phase).toBe('decide'); // 售空自动关店
+  });
+});
+
+describe('21点道具版 · 引擎代算的事实', () => {
+  it('爆牌率按牌靴剩余逐张试算;牌靴空了按整副新牌', () => {
+    const s = fresh();
+    s.ai.cards = [C(10), C(6)]; // 16:再抽 6 及以上会爆
+    s.shoe = [C(1), C(2), C(5), C(6), C(13)];
+    expect(ibBustChance(s, 'ai')).toBeCloseTo(2 / 5);
+    s.ai.cards = [C(10), C(1)]; // 软 21:怎么抽都不爆
+    expect(ibBustChance(s, 'ai')).toBe(0);
+    s.shoe = []; // 与 draw 的重洗一致:按 52 张新牌算,会爆的是 6–9 与 10 值共 32 张
+    s.ai.cards = [C(10), C(6)];
+    expect(ibBustChance(s, 'ai')).toBeCloseTo(32 / 52);
+    s.ai.cards = [C(10), C(6), C(10)];
+    expect(ibBustChance(s, 'ai')).toBe(1);
+    s.ai.cards = [];
+    expect(ibBustChance(s, 'ai')).toBe(0);
+  });
+
+  it('视角带出对方道具、己方合计与对方明牌合计;公开解说视角不带任何一方的道具', () => {
+    const s = fresh();
+    s.ai.items = ['fog'];
+    s.player.items = ['hat', 'goldchip'];
+    s.ai.cards = [C(1), C(10)]; // 软 21:A 不能被读成 1
+    s.player.cards = [C(10), { ...C(9), hidden: true }, C(4)];
+    const v = ibView(s, 'ai');
+    expect(v.oppItems).toEqual(['hat', 'goldchip']);
+    expect(v.myTotal).toBe(21);
+    expect(v.mySoft).toBe(true);
+    expect(v.oppVisibleTotal).toBe(14);
+    expect(v.oppHiddenCount).toBe(1);
+    s.revealed = true;
+    expect(ibView(s, 'ai').oppVisibleTotal).toBe(23);
+    expect(ibView(s, 'ai').oppHiddenCount).toBe(0);
+    expect(ibView(s, null).oppItems).toEqual([]);
+    expect(ibView(s, null).myTotal).toBeNull();
   });
 });
