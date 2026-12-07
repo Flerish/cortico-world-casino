@@ -99,6 +99,34 @@ it('花札挂起的二选一按唯一牌号移除已选牌，另一张原样留�
   expect(saved().hanafuda).toMatchObject({ field: [keep], pickOwner: null, playerCollect: { kasu: [chosen, pending] } });
 });
 
+it.each(['ai', 'player'] as const)('恢复花札空手旧档：%s 只从山札补一次，重启不重复补', async (turnOwner) => {
+  const table = newTable(chips);
+  table.game = table.seatsOwner = 'hanafuda';
+  const h = table.hanafuda = newHanafudaState(turnOwner);
+  const card = { rank: 2, suit: 2, id: 0 };
+  const remaining = { rank: 3, suit: 2, id: 0 };
+  Object.assign(h, { round: 1, phase: 'playHand', turnOwner, deck: [remaining, card] });
+  saveTable(ctx.dataDir, table);
+  await start();
+  const first = saved();
+  expect(first.hanafuda).toMatchObject({ phase: 'playHand', turnOwner, deck: [remaining], [turnOwner === 'ai' ? 'aiHand' : 'playerHand']: [card], history: [] });
+  await start();
+  expect(saved()).toEqual(first);
+});
+
+it('续玩花札空手且无山札的挂起局，只判一次流局并发下一局', async () => {
+  const table = newTable(chips);
+  table.seatsOwner = 'hanafuda';
+  table.hanafuda = Object.assign(newHanafudaState('player'), { round: 1, phase: 'playHand' as const });
+  saveTable(ctx.dataDir, table);
+  const world = await start();
+  await act(world, 'resume', { game: 'hanafuda' });
+  const first = saved();
+  expect(first.hanafuda).toMatchObject({ round: 2, history: [{ round: 1, winner: 'draw', aiScore: 0, playerScore: 0 }] });
+  await start();
+  expect(saved()).toEqual(first);
+});
+
 it('无效的新 21 点参数不会归档或改动挂起局', async () => {
   const table = newTable(chips);
   table.blackjack = newBlackjackState('dealer');

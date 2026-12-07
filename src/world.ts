@@ -1524,8 +1524,13 @@ export class CasinoWorld implements World {
       prepareStart: () => () => this.startHanafuda(),
       canResume: ({ hanafuda: h }) => !h?.matchOver,
       resume: ({ hanafuda: h }) => {
-        // 花札没有异步中段：停在 AI 的打牌或决策回合则叫它。
-        if (h && !h.matchOver && h.turnOwner === 'ai') {
+        if (!h || h.matchOver) return;
+        // 已挂起的配对或成役决策仍须完成；只修复真正等出牌的空手旧档。
+        if (h.phase === 'playHand' && !h.pickOwner && this.hanafudaHandOf(h, h.turnOwner).length === 0) {
+          this.prepareHanafudaTurn(h);
+          return;
+        }
+        if (h.turnOwner === 'ai') {
           if (h.phase === 'decide') this.notifyHanafudaDecide();
           else if (h.phase === 'playHand') this.notifyHanafudaTurn();
         }
@@ -1910,7 +1915,7 @@ export class CasinoWorld implements World {
       `${mt.statusGameHanafuda} ${mt.hanafudaStatusHead(h.round, this.opts.cfg.hanafudaRounds)} ${turnText}`,
       mt.hanafudaStatusScore(h.aiScore, h.playerScore, h.matchScores.ai, h.matchScores.player),
       mt.hanafudaStatusCounts(h.aiCollect.light.length, h.aiCollect.tane.length, h.aiCollect.tan.length, h.aiCollect.kasu.length, h.playerCollect.light.length, h.playerCollect.tane.length, h.playerCollect.tan.length, h.playerCollect.kasu.length),
-      mt.hanafudaStatusHands(this.cards(h.aiHand.map((c) => ({ rank: c.rank, suit: c.suit }))), h.playerHand.length, h.field.length, h.deck.length),
+      mt.hanafudaStatusHands(h.aiHand.map(formatCard), h.playerHand.length, h.field.map(formatCard), h.deck.length),
     ];
     if (h.newYaku.length) lines.push(mt.hanafudaStatusYaku(h.newYaku.join(' · ')));
     lines.push(mt.hanafudaStatusChips(state.ai.chips, state.player.chips));
@@ -1955,7 +1960,7 @@ export class CasinoWorld implements World {
       `${mt.statusGameOldMaid} ${turnText}`,
       mt.oldMaidYourHand(this.handSummaryOf(om.aiHand), om.aiHand.length),
       mt.oldMaidOwnerHand(om.playerHand.length),
-      mt.oldMaidDiscards(om.discards.length),
+      mt.oldMaidDiscards(om.discards.length, this.handSummaryOf(om.discards.flat())),
       mt.oldMaidScore(om.score.ai, om.score.player),
     ].join('\n');
   }
@@ -3699,16 +3704,24 @@ export class CasinoWorld implements World {
     }, { trigger: 'flush' });
   }
 
-  /** 回合结束:换手、记回合基准役分、判流局;轮到 AI 则叫它。 */
+  /** 回合结束后换手；换手和恢复旧档使用同一可行动性检查。 */
   private hanafudaEndTurn(h: HanafudaState): string | null {
-    const mt = this.mt();
-    // 流局判定:双方手牌与山札都空且无人收手。
-    if (h.aiHand.length === 0 && h.playerHand.length === 0 && h.deck.length === 0) {
-      return this.settleHanafudaDraw();
+    h.turnOwner = h.turnOwner === 'ai' ? 'player' : 'ai';
+    return this.prepareHanafudaTurn(h);
+  }
+
+  private prepareHanafudaTurn(h: HanafudaState): string | null {
+    const hand = this.hanafudaHandOf(h, h.turnOwner);
+    if (hand.length === 0) {
+      const card = h.deck.pop();
+      if (card) hand.push(card);
+      else {
+        const other = h.turnOwner === 'ai' ? 'player' : 'ai';
+        if (this.hanafudaHandOf(h, other).length === 0) return this.settleHanafudaDraw();
+        h.turnOwner = other;
+      }
     }
-    const other: 'ai' | 'player' = h.turnOwner === 'ai' ? 'player' : 'ai';
-    h.turnOwner = other;
-    h.turnStartScore = this.hanafudaScoreOf(h, other);
+    h.turnStartScore = this.hanafudaScoreOf(h, h.turnOwner);
     h.phase = 'playHand';
     this.save();
     this.broadcast();
@@ -3842,11 +3855,7 @@ export class CasinoWorld implements World {
     else h.playerKoikoi = true;
     h.phase = 'playHand';
     h.newYaku = [];
-    const end = this.hanafudaEndTurn(h);
-    if (end) return end;
-    this.save();
-    this.broadcast();
-    return mt.hanafudaKoikoiCalled;
+    return this.hanafudaEndTurn(h) ?? mt.hanafudaKoikoiCalled;
   }
 
   /** 收手:结算本局(役分、こいこい 翻倍、七文翻倍),划筹码,进下一局或整场收束。 */

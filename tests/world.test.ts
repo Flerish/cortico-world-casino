@@ -473,6 +473,30 @@ describe('Casino World(21 点 + 抽鬼牌)', () => {
     await world.stop();
   });
 
+  it('抽鬼牌:状态逐点列出公开弃牌堆(供推理鬼牌),不暴露对方暗手', async () => {
+    rigTable({
+      game: 'oldmaid',
+      oldmaid: {
+        aiHand: [card(7, 0)],
+        // 玩家暗手含 9 / J;turnOwner=player 避免挂载即代打终局。
+        playerHand: [card(9, 0), card(11, 1)],
+        discards: [[card(2, 0), card(2, 1)], [card(5, 2), card(5, 3)]],
+        turnOwner: 'player',
+        hiddenCard: card(9, 1),
+      },
+    });
+    const world = worldWith(zeroRng);
+    await world.start(new FakeHost());
+    const status = await tool(world, 'casino_table', { action: 'status' });
+    // 弃牌堆公开:点数计数让 AI 能排除已现点数,收敛鬼牌嫌疑。
+    expect(status).toContain('已弃对子:2 对(按点数:2×2 2×5)');
+    // 对方暗手只给张数:其独有点数(9 / J)不得出现在摘要里,藏牌也不点名。
+    expect(status).not.toContain('×9');
+    expect(status).not.toContain('×J');
+    expect(status).not.toContain('♥9');
+    await world.stop();
+  });
+
   it('抽鬼牌:终局判定——先空手的赢,藏牌亮出,输家手里剩同点鬼牌', async () => {
     // 手工摆残局:玩家 ♠5+♠K,AI ♥K,藏牌 ♥5;玩家抽走 ♥K 与 ♠K 成对弃,玩家恰剩 ♠5(鬼牌),AI 空手赢。
     rigTable({

@@ -9,6 +9,8 @@ import { dryMountWorld, fakeWorldContext } from 'cortico/extensions/dry-mount.ts
 import { CASINO } from '../src/definition.ts';
 import { CasinoWorld } from '../src/world.ts';
 import { CASINO_DEFAULTS } from '../src/config.ts';
+import { formatCard } from '../src/cards.ts';
+import { modelText } from '../src/model-text.ts';
 import { newSeat, type HanafudaState, type TableState } from '../src/table.ts';
 import { HANAFUDA_LIGHT, HANAFUDA_TANE, HANAFUDA_KASU, HANAFUDA_TAN, hanafudaAiPlay, hanafudaAiPick, hanafudaAiKoikoi, type HanaCard } from '../src/hanafuda.ts';
 import { FakeHost } from './helpers/fake-host.ts';
@@ -82,6 +84,58 @@ describe('花札:开局发牌', () => {
     expect(h.round).toBe(2);
     expect(snap.turnOwner).toBe('ai'); // 第 2 局 AI 先手
     await world.stop();
+  });
+});
+
+describe('花札:本地回归', () => {
+  it('AI 状态列出公开场牌，玩家暗手与山札只给张数', async () => {
+    const { world } = await setupWorld(zeroRng);
+    try {
+      const h = hanafudaOf(world);
+      h.aiHand = [];
+      h.field = [c(1, 'L'), c(9, 'T'), c(12, 'K', 0), c(12, 'K', 1)];
+      h.playerHand = [c(5, 'N')];
+      h.deck = [c(7, 'T')];
+      const tool = world.tools().find((t) => t.name === 'casino_table')!;
+      const status = String(await tool.handler({ action: 'status' }, CALL));
+      const field = h.field.map(formatCard).join(' ');
+      expect(status).toContain(`场牌 4 张:${field};山札 1 张`);
+      expect(status).toContain('你的手(0 张)');
+      expect(status).not.toContain(formatCard(h.playerHand[0]!));
+      expect(status).not.toContain(formatCard(h.deck[0]!));
+      expect(modelText('en', 'Pal').hanafudaStatusHands([], 1, h.field.map(formatCard), 1))
+        .toContain(`Pal holds 1 face-down; field (4): ${field}; deck 1`);
+    } finally {
+      await world.stop();
+    }
+  });
+
+  it('从真实发牌一直继续，手牌先耗尽也能推进至流局且只结算一次', async () => {
+    let seed = 1;
+    const rng = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+    const { world } = await setupWorld(rng, { hanafudaRounds: 1 });
+    try {
+      const h = hanafudaOf(world);
+      const invoke = world.webUi().invoke!;
+      let plays = 0;
+      while (!h.matchOver && plays < 30) {
+        const side = h.pickOwner ?? h.turnOwner;
+        const action = h.pickOwner ? 'pick' : h.phase === 'decide' ? 'koikoi' : 'play';
+        if (action === 'play') {
+          expect(side === 'ai' ? h.aiHand.length : h.playerHand.length).toBeGreaterThan(0);
+          plays++;
+        }
+        if (side === 'ai') await aiAct(world, { action, index: 0 });
+        else {
+          const actions = { pick: 'hanafudaPick', koikoi: 'hanafudaKoikoi', play: 'hanafudaPlay' };
+          await invoke('table', 'action', [{ action: actions[action], index: 0 }]);
+        }
+      }
+      expect(plays).toBeGreaterThan(16);
+      expect(h).toMatchObject({ matchOver: true, finalWinner: 'draw', deck: [], aiHand: [], playerHand: [], history: [{ round: 1, winner: 'draw' }] });
+    } finally {
+      await world.stop();
+    }
   });
 });
 

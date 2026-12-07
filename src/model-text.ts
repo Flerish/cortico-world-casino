@@ -25,7 +25,7 @@ const zh = {
   hanafudaStatusScore: (ai: number, owner: number, matchAi: number, matchOwner: number) => `役分:你 ${ai} — {{owner}} ${owner};累计文:你 ${matchAi} — {{owner}} ${matchOwner}。`,
   hanafudaStatusCounts: (al: number, at: number, an: number, ak: number, pl: number, pt: number, pn: number, pk: number) =>
     `收集:你 光${al}/种${at}/短${an}/粕${ak} — {{owner}} 光${pl}/种${pt}/短${pn}/粕${pk}。`,
-  hanafudaStatusHands: (aiHand: string, ownerCount: number, fieldCount: number, deckCount: number) => `你的手(${aiHand.split(' ').length} 张):${aiHand};{{owner}}手 ${ownerCount} 张(暗);场牌 ${fieldCount} 张;山札 ${deckCount} 张。`,
+  hanafudaStatusHands: (aiHand: string[], ownerCount: number, field: string[], deckCount: number) => `你的手(${aiHand.length} 张):${aiHand.join(' ') || '—'};{{owner}}手 ${ownerCount} 张(暗);场牌 ${field.length} 张:${field.join(' ') || '—'};山札 ${deckCount} 张。`,
   hanafudaStatusYaku: (yaku: string) => `当前役:${yaku}。`,
   hanafudaStatusChips: (ai: number, owner: number) => `筹码(本游戏):你 ${ai} — {{owner}} ${owner}。`,
   hanafudaStatusTurnYou: '轮到你打牌(用 hanafuda_act play)。',
@@ -56,7 +56,7 @@ const zh = {
   oldMaidTurnNotify: (ownerCount: number) => `轮到你在抽鬼牌里抽牌了:从{{owner}}手中(现有 ${ownerCount} 张,背面朝上)随机抽一张。用 oldmaid_draw。`,
   oldMaidYourHand: (summary: string, count: number) => `你的手(${count} 张):${summary}`,
   oldMaidOwnerHand: (count: number) => `{{owner}}的手:${count} 张(背面朝上)。`,
-  oldMaidDiscards: (n: number) => `已弃对子:${n} 对。`,
+  oldMaidDiscards: (n: number, summary: string) => `已弃对子:${n} 对${summary ? `(按点数:${summary})` : ''}。`,
   oldMaidScore: (ai: number, owner: number) => `抽鬼牌胜场:你 ${ai} — {{owner}} ${owner}。`,
   oldMaidDrawReceipt: (card: string, ownSummary: string, ownCount: number, ownerCount: number, newPairs: number) =>
     `你抽到了 ${card}。你现有 ${ownCount} 张(${ownSummary});{{owner}}剩 ${ownerCount} 张。${newPairs > 0 ? `刚凑成 ${newPairs} 对,已弃掉。` : '未成对。'}`,
@@ -342,7 +342,7 @@ const en: ModelText = {
   hanafudaStatusScore: (ai, owner, matchAi, matchOwner) => `Points: you ${ai} — {{owner}} ${owner}; match totals: you ${matchAi} — {{owner}} ${matchOwner}.`,
   hanafudaStatusCounts: (al, at, an, ak, pl, pt, pn, pk) =>
     `Collected: you L${al}/S${at}/T${an}/C${ak} — {{owner}} L${pl}/S${pt}/T${pn}/C${pk}.`,
-  hanafudaStatusHands: (aiHand, ownerCount, fieldCount, deckCount) => `Your hand (${aiHand.split(' ').length}): ${aiHand}; {{owner}} holds ${ownerCount} face-down; field ${fieldCount}, deck ${deckCount}.`,
+  hanafudaStatusHands: (aiHand, ownerCount, field, deckCount) => `Your hand (${aiHand.length}): ${aiHand.join(' ') || '—'}; {{owner}} holds ${ownerCount} face-down; field (${field.length}): ${field.join(' ') || '—'}; deck ${deckCount}.`,
   hanafudaStatusYaku: (yaku) => `Current yaku: ${yaku}.`,
   hanafudaStatusChips: (ai, owner) => `Chips (this game): you ${ai} — {{owner}} ${owner}.`,
   hanafudaStatusTurnYou: 'Your turn to play (hanafuda_act play).',
@@ -373,7 +373,7 @@ const en: ModelText = {
   oldMaidTurnNotify: (ownerCount) => `Your turn to draw in Old Maid: take one random card from {{owner}}'s hand (they hold ${ownerCount}, face down). Use oldmaid_draw.`,
   oldMaidYourHand: (summary, count) => `Your hand (${count} cards): ${summary}`,
   oldMaidOwnerHand: (count) => `{{owner}}'s hand: ${count} cards (face down).`,
-  oldMaidDiscards: (n) => `Discarded pairs: ${n}.`,
+  oldMaidDiscards: (n, summary) => `Discarded pairs: ${n}${summary ? ` (by rank: ${summary})` : ''}.`,
   oldMaidScore: (ai, owner) => `Old Maid wins: you ${ai} — {{owner}} ${owner}.`,
   oldMaidDrawReceipt: (card, ownSummary, ownCount, ownerCount, newPairs) =>
     `You drew ${card}. You now hold ${ownCount} cards (${ownSummary}); {{owner}} has ${ownerCount} left. ${newPairs > 0 ? `That made ${newPairs} pair${newPairs > 1 ? 's' : ''}, discarded.` : 'No pair formed.'}`,
