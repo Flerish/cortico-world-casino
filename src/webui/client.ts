@@ -9,6 +9,7 @@ import cardBackUrl from './assets/card-back.jpg';
 import { panelText, type PanelText } from './strings.ts';
 import { buildRules, buildYaku } from './rules.ts';
 import { HANAFUDA_SVG_DEFS, hanafudaCardSvg, hanafudaCardLabel } from './hanafuda-cards.ts';
+import { hanafudaCardKey } from '../hanafuda.ts';
 
 import type { SeatView, HanafudaCollectView, PanelSnapshot as Snapshot } from '../panel-types.ts';
 
@@ -1866,10 +1867,22 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     pot.append(potInner);
     felt.append(pot);
 
+    const reveal = state.hanafudaLastReveal;
+    if (reveal) {
+      const shown = el('div', 'pot-inner');
+      shown.append(el('div', undefined, T.hanafuda.revealLabel(reveal.round, reveal.side === 'ai' ? T.ai : T.me)));
+      const row = el('div', 'cards');
+      row.append(hanaEl(reveal.card, false), el('span', undefined, hanafudaCardLabel(reveal.card.r, reveal.card.s)));
+      shown.append(row);
+      felt.append(shown);
+    }
+
     const fieldRow = el('div', 'cards hf-field');
-    const pickable = hfPickOwner === 'player';
-    for (const card of state.fieldCards ?? []) {
-      const node = hanaEl(card, pickable, () => void send(ctx, T, 'hanafudaPick', { index: (state.fieldCards ?? []).indexOf(card) }));
+    for (const [fieldIndex, card] of (state.fieldCards ?? []).entries()) {
+      const key = hanafudaCardKey({ rank: card.r, suit: card.s, id: card.id });
+      const index = state.hanafudaPickKeys?.indexOf(key) ?? fieldIndex;
+      const pickable = hfPickOwner === 'player' && index >= 0;
+      const node = hanaEl(card, pickable, () => void send(ctx, T, 'hanafudaPick', { index, ...(state.hanafudaPickKeys ? { cardKey: key } : {}) }));
       if (pickable) node.classList.add('hf-pick');
       fieldRow.append(node);
     }

@@ -205,6 +205,8 @@ export interface HanafudaState {
   pendingCard: HanaCard | null;
   /** pick 完成后还要不要翻山札(true = 打出手牌触发的选择,选完继续翻牌)。 */
   pendingDraw: boolean;
+  /** 最近一次公开翻出的山札（旧存档可缺省）。不是空手时暗补的牌。 */
+  lastReveal?: { card: HanaCard; round: number; side: 'ai' | 'player' };
   /** 成役提示(最近一次役变化的新增役名,面板横幅与回执用)。 */
   newYaku: string[];
   history: HanafudaRecord[];

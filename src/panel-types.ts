@@ -148,6 +148,9 @@ export interface PanelSnapshot {
   aiKoikoi?: boolean;
   playerKoikoi?: boolean;
   pickOwner?: 'ai' | 'player' | null;
+  /** 本地花札：候选顺序就是 pick 的 0/1 顺序。 */
+  hanafudaPickKeys?: string[];
+  hanafudaLastReveal?: { card: { r: number; s: number; id: number }; round: number; side: 'ai' | 'player' };
   newYaku?: string[];
   hanafudaHistory?: Array<{ at: string; round: number; winner: string; aiScore: number; playerScore: number }>;
   // ── 21点道具版(game==='itemb') ──

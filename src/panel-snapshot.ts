@@ -1,6 +1,6 @@
 import { formatCard, handValue } from './cards.ts';
 import type { CasinoConfigSection } from './config.ts';
-import { hanafudaCardName, YAKU_PRESET_FUDAWIKI, YAKU_PRESET_NINTENDO } from './hanafuda.ts';
+import { hanafudaCardKey, hanafudaCardName, hanafudaVisibleReveal, YAKU_PRESET_FUDAWIKI, YAKU_PRESET_NINTENDO } from './hanafuda.ts';
 import { ibView } from './item-blackjack.ts';
 import type { MatchRecord } from './matches.ts';
 import type { PanelSnapshot } from './panel-types.ts';
@@ -161,6 +161,7 @@ export function buildPanelSnapshot(
   }
   if (state.game === 'hanafuda' && state.hanafuda) {
     const h = state.hanafuda;
+    const reveal = hanafudaVisibleReveal(h);
     // 花札手牌对 AI 是公开的(它自己的),对主人的快照只发主人的手牌;收集区双方公开。
     const collectView = (c: HanafudaCollect) => ({
       light: c.light.map((x) => hanafudaCardName(x.rank, x.suit)),
@@ -190,6 +191,8 @@ export function buildPanelSnapshot(
       aiKoikoi: h.aiKoikoi,
       playerKoikoi: h.playerKoikoi,
       pickOwner: h.pickOwner,
+      hanafudaPickKeys: h.pickOwner ? h.pickCards.map(hanafudaCardKey) : [],
+      hanafudaLastReveal: reveal ? { ...reveal, card: { r: reveal.card.rank, s: reveal.card.suit, id: reveal.card.id } } : undefined,
       newYaku: h.newYaku,
       hanafudaHistory: h.history.slice(0, 10),
     };

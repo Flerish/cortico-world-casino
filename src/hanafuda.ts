@@ -21,7 +21,18 @@ export function hanafudaCardName(rank: number, suit: number): string {
   return HANAFUDA_NAMES[rank + '-' + suit] ?? (MONTH_NAMES[rank - 1] ?? '') + (suit === HANAFUDA_KIND_KASU ? '粕' : suit === HANAFUDA_KIND_TAN ? '短册' : '');
 }
 
-const MONTH_NAMES = ['', '松', '梅', '樱', '藤', '菖蒲', '牡丹', '萩', '芒', '菊', '红叶', '柳', '桐'];
+const MONTH_NAMES = ['松', '梅', '樱', '藤', '菖蒲', '牡丹', '萩', '芒', '菊', '红叶', '柳', '桐'];
+
+/** id 只在同月同类中唯一；完整身份要包含三项，且跨存档稳定。 */
+export function hanafudaCardKey(card: HanaCard): string {
+  return `${card.rank}:${card.suit}:${card.id}`;
+}
+
+/** 旧档若停在翻山札二选一，挂起的那张本来就是公开牌。 */
+export function hanafudaVisibleReveal(h: Pick<import('./table.ts').HanafudaState, 'pickOwner' | 'pendingCard' | 'pendingDraw' | 'round' | 'lastReveal'>) {
+  if (h.pickOwner && h.pendingCard && !h.pendingDraw) return { card: h.pendingCard, round: h.round, side: h.pickOwner };
+  return h.lastReveal;
+}
 
 export const HANAFUDA_LIGHT = 0; // ♠ 光(松鹤/樱幕/芒月/柳雨/桐凰)
 export const HANAFUDA_TANE = 1; // ♥ 种(动物/器物)

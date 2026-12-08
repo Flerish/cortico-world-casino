@@ -131,7 +131,8 @@ const zh = {
   `,
   rulesHanafudaHtml: `
     <h4>怎么开局</h4>
-    <p>点「开局」→ 整副 48 张花札(12 个月 × 4 张)洗匀 → 你 8 张手牌、场中 8 张明牌、山札 32 张 → 先手打牌(首局你先,之后每局轮换)。</p>
+    <p>点「开局」→ 整副 48 张花札(12 个月 × 4 张)洗匀 → 双方各 8 张手牌、场中 8 张明牌、山札 24 张 → 先手打牌(首局你先,之后每局轮换)。</p>
+    <p>记号：♠ 光、♥ 种、♦ 短册、♣ 粕。月份：A 松、2 梅、3 樱、4 藤、5 菖蒲、6 牡丹、7 萩、8 芒、9 菊、10 红叶、J 柳、Q 桐。</p>
     <h4>回合怎么走</h4>
     <ul>
       <li><b>打一张:</b>点自己手牌打出;与场牌同月即收走(花札配对只看月份),没有就留在场上。</li>
@@ -298,6 +299,7 @@ const zh = {
     scoreLabel: (ai: number, p: number) => `役分 你 ${ai} — 对方 ${p}`,
     matchLabel: (ai: number, p: number) => `累计文 你 ${ai} — 对方 ${p}`,
     deckLabel: (n: number) => `山札 ${n} 张`,
+    revealLabel: (round: number, side: string) => `第 ${round} 局 · ${side}翻出的山札`,
     collectLabel: (l: number, t: number, tan: number, k: number) => `光${l} · 种${t} · 短${tan} · 粕${k}`,
     drawBanner: '流局——双方都没收手,下一局重新发牌',
     winBanner: (ai: number, p: number) => `整场打完:你 ${ai} 文 — 对方 ${p} 文!`,
@@ -506,7 +508,8 @@ const en: PanelText = {
   `,
   rulesHanafudaHtml: `
     <h4>Starting a game</h4>
-    <p>Tap "Start" → the full 48-card hanafuda deck (12 months × 4 cards) is shuffled → you hold 8, the field shows 8 face up, the deck holds 32 → the first mover plays (you first in round 1; the first mover alternates every round).</p>
+    <p>Tap "Start" → shuffle 48 cards → 8 cards per player, 8 face up on the field, 24 in the deck. The first mover alternates (you start round 1).</p>
+    <p>Notation: ♠ light, ♥ animal/item, ♦ ribbon, ♣ chaff. Months: A pine, 2 plum, 3 cherry, 4 wisteria, 5 iris, 6 peony, 7 bush clover, 8 pampas grass, 9 chrysanthemum, 10 maple, J willow, Q paulownia.</p>
     <h4>A turn</h4>
     <ul>
       <li><b>Play one:</b> click a hand card; a same-month field card is taken with it (hanafuda pairs by month only), otherwise it stays on the field.</li>
@@ -674,6 +677,7 @@ const en: PanelText = {
     scoreLabel: (ai: number, p: number) => `Points you ${ai} — them ${p}`,
     matchLabel: (ai: number, p: number) => `Match you ${ai} — them ${p}`,
     deckLabel: (n: number) => `${n} in deck`,
+    revealLabel: (round: number, side: string) => `Round ${round} · deck card revealed by ${side}`,
     collectLabel: (l: number, t: number, tan: number, k: number) => `L${l} · S${t} · T${tan} · C${k}`,
     drawBanner: 'Draw — nobody stopped; dealing the next round',
     winBanner: (ai: number, p: number) => `Match over: you ${ai} — them ${p} points!`,

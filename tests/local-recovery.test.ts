@@ -91,12 +91,15 @@ it('花札挂起的二选一按唯一牌号移除已选牌，另一张原样留�
   const hanafuda = table.hanafuda = newHanafudaState('player');
   const chosen = { rank: 1, suit: 2, id: 2 };
   const keep = { rank: 1, suit: 2, id: 3 };
-  const pending = { rank: 1, suit: 2, id: 4 };
-  Object.assign(hanafuda, { phase: 'playHand', round: 1, pickOwner: 'player', field: [chosen, keep], pickCards: [chosen, keep], pendingCard: pending, playerHand: [{ rank: 5, suit: 2, id: 19 }] });
+  const pending = { rank: 1, suit: 0, id: 0 };
+  const unrelated = { rank: 10, suit: 1, id: chosen.id };
+  Object.assign(hanafuda, { phase: 'playHand', round: 1, pickOwner: 'player', field: [unrelated, chosen, keep], pickCards: [chosen, keep], pendingCard: pending, playerHand: [{ rank: 5, suit: 2, id: 19 }] });
   saveTable(ctx.dataDir, table);
   const world = await start();
-  await act(world, 'hanafudaPick', { index: 0 });
-  expect(saved().hanafuda).toMatchObject({ field: [keep], pickOwner: null, playerCollect: { kasu: [chosen, pending] } });
+  const snapshot = await world.webUi().invoke!('table', 'state', []);
+  expect(snapshot).toMatchObject({ hanafudaPickKeys: ['1:2:2', '1:2:3'], hanafudaLastReveal: { card: { r: 1, s: 0, id: 0 }, round: 1, side: 'player' } });
+  await act(world, 'hanafudaPick', { index: 0, cardKey: '1:2:2' });
+  expect(saved().hanafuda).toMatchObject({ field: [unrelated, keep], pickOwner: null, playerCollect: { kasu: [chosen], light: [pending] } });
 });
 
 it.each(['ai', 'player'] as const)('恢复花札空手旧档：%s 只从山札补一次，重启不重复补', async (turnOwner) => {

@@ -41,6 +41,8 @@ import {
   YAKU_PRESET_FUDAWIKI,
   YAKU_PRESET_NINTENDO,
   hanafudaCardName,
+  hanafudaCardKey,
+  hanafudaVisibleReveal,
   type YakuOptions,
   type HanaCard,
 } from './hanafuda.ts';
@@ -1834,7 +1836,7 @@ export class CasinoWorld implements World {
       const want = String(args.game ?? '') || (state.game ?? '');
       if (want === 'oldmaid') return mt.rulesOldMaid;
       if (want === 'holdem') return mt.rulesHoldem(this.opts.cfg.maxBet, this.opts.cfg.holdemBlind);
-      if (want === 'hanafuda') return mt.rulesHanafuda;
+      if (want === 'hanafuda') return `${mt.rulesHanafuda}\n${mt.hanafudaNotation}`;
       if (want === 'itemb') return mt.rulesItemb;
       if (want === 'blackjack') return `${mt.rulesBlackjackBrief}\n\n${this.blackjackChartText()}`;
       return mt.rulesNoGameOnTable;
@@ -1917,6 +1919,11 @@ export class CasinoWorld implements World {
       mt.hanafudaStatusCounts(h.aiCollect.light.length, h.aiCollect.tane.length, h.aiCollect.tan.length, h.aiCollect.kasu.length, h.playerCollect.light.length, h.playerCollect.tane.length, h.playerCollect.tan.length, h.playerCollect.kasu.length),
       mt.hanafudaStatusHands(h.aiHand.map(formatCard), h.playerHand.length, h.field.map(formatCard), h.deck.length),
     ];
+    const labels = (c: HanafudaCollect) => [c.light, c.tane, c.tan, c.kasu].map((group) => group.map((card) => this.hanafudaCardLabel(card)).join('、') || '—');
+    lines.push(mt.hanafudaCollectDetail(labels(h.aiCollect), labels(h.playerCollect)));
+    const reveal = hanafudaVisibleReveal(h);
+    if (reveal) lines.push(mt.hanafudaRevealed(reveal.round, this.hanafudaCardLabel(reveal.card)));
+    if (h.pickOwner === 'ai' && h.pickCards.length === 2) lines.push(mt.hanafudaPickPrompt(...this.hanafudaPickLabels(h)));
     if (h.newYaku.length) lines.push(mt.hanafudaStatusYaku(h.newYaku.join(' · ')));
     lines.push(mt.hanafudaStatusChips(state.ai.chips, state.player.chips));
     return lines.join('\n');
@@ -3688,7 +3695,15 @@ export class CasinoWorld implements World {
       source: this.id,
       origin: 'internal',
       senderKey: this.id,
-      text: this.mt().hanafudaTurnNotify + this.rulesNudge('hanafuda'),
+      text: (() => {
+        const mt = this.mt();
+        const h = this.state!.hanafuda!;
+        if (h.pickOwner === 'ai' && h.pickCards.length === 2) {
+          const reveal = hanafudaVisibleReveal(h);
+          return (reveal ? `${mt.hanafudaRevealed(reveal.round, this.hanafudaCardLabel(reveal.card))}\n` : '') + mt.hanafudaPickPrompt(...this.hanafudaPickLabels(h));
+        }
+        return mt.hanafudaTurnNotify + this.rulesNudge('hanafuda');
+      })(),
     }, { trigger: 'flush' });
   }
 
@@ -3736,6 +3751,7 @@ export class CasinoWorld implements World {
     const hand = this.hanafudaHandOf(h, who);
     if (index < 0 || index >= hand.length) throw new Error(mt.hanafudaBadIndex(hand.length));
     const card = hand.splice(index, 1)[0]!;
+    delete h.lastReveal;
     const collect = this.hanafudaCollectOf(h, who);
     const matched = h.field.filter((f) => f.rank === card.rank);
     if (matched.length === 2) {
@@ -3747,7 +3763,7 @@ export class CasinoWorld implements World {
       h.phase = 'playHand';
       this.save();
       this.broadcast();
-      return mt.hanafudaPickPrompt(this.hanafudaCardLabel(matched[0]!), this.hanafudaCardLabel(matched[1]!));
+      return mt.hanafudaPickPrompt(...this.hanafudaPickLabels(h));
     }
     if (matched.length === 1) {
       h.field.splice(h.field.indexOf(matched[0]!), 1);
@@ -3765,6 +3781,8 @@ export class CasinoWorld implements World {
     const h = this.state!.hanafuda!;
     if (h.deck.length > 0) {
       const card = h.deck.pop()!;
+      h.lastReveal = { card, round: h.round, side: who };
+      const revealed = mt.hanafudaRevealed(h.round, this.hanafudaCardLabel(card));
       const collect = this.hanafudaCollectOf(h, who);
       const matched = h.field.filter((f) => f.rank === card.rank);
       if (matched.length === 2) {
@@ -3774,7 +3792,7 @@ export class CasinoWorld implements World {
         h.pendingDraw = false;
         this.save();
         this.broadcast();
-        return mt.hanafudaPickPrompt(this.hanafudaCardLabel(matched[0]!), this.hanafudaCardLabel(matched[1]!));
+        return `${revealed}\n${mt.hanafudaPickPrompt(...this.hanafudaPickLabels(h))}`;
       }
       if (matched.length === 1) {
         h.field.splice(h.field.indexOf(matched[0]!), 1);
@@ -3783,7 +3801,7 @@ export class CasinoWorld implements World {
       } else {
         h.field.push(card);
       }
-      this.hanafudaRefreshScore(h);
+      return `${revealed}\n${this.hanafudaFinishTurn(who)}`;
     }
     return this.hanafudaFinishTurn(who);
   }
@@ -3793,8 +3811,10 @@ export class CasinoWorld implements World {
     const h = this.state!.hanafuda!;
     if (h.pickOwner !== who || !h.pendingCard) throw new Error(this.mt().hanafudaNothingToPick);
     if (index < 0 || index >= h.pickCards.length) throw new Error(this.mt().hanafudaBadIndex(h.pickCards.length));
-    // JSON 重载后，pickCards 是值相同但引用不同的对象；用唯一牌号收走一张。
-    const fieldIndex = h.field.findIndex((card) => card.id === h.pickCards[index]!.id);
+    const target = h.pickCards[index]!;
+    if (target.rank !== h.pendingCard.rank) throw new Error(this.mt().hanafudaNothingToPick);
+    const key = hanafudaCardKey(target);
+    const fieldIndex = h.field.findIndex((card) => hanafudaCardKey(card) === key);
     if (fieldIndex < 0) throw new Error(this.mt().hanafudaNothingToPick);
     const chosen = h.field.splice(fieldIndex, 1)[0]!;
     const collect = this.hanafudaCollectOf(h, who);
@@ -3839,6 +3859,10 @@ export class CasinoWorld implements World {
     const opts = this.hanafudaYakuOpts();
     h.aiScore = evaluateYaku(this.hanafudaCollectAll(h, 'ai'), opts).total;
     h.playerScore = evaluateYaku(this.hanafudaCollectAll(h, 'player'), opts).total;
+  }
+
+  private hanafudaPickLabels(h: HanafudaState): [string, string] {
+    return [this.hanafudaCardLabel(h.pickCards[0]!), this.hanafudaCardLabel(h.pickCards[1]!)];
   }
 
   /** 花札牌的显示名(月名+组合,回执用)。 */
@@ -3967,6 +3991,9 @@ export class CasinoWorld implements World {
       if (h.pickOwner !== actor) return { ok: false, text: mt.hanafudaNothingToPick };
       const index = Math.floor(Number(args.index ?? -1));
       if (!Number.isInteger(index)) return { ok: false, text: mt.hanafudaBadIndex(h.pickCards.length) };
+      if (args.cardKey !== undefined && (!h.pickCards[index] || args.cardKey !== hanafudaCardKey(h.pickCards[index]!))) {
+        return { ok: false, text: mt.hanafudaNothingToPick };
+      }
       return { ok: true, text: this.hanafudaPick(actor, index) };
     }
     if (action === 'koikoi') {

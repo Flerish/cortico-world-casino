@@ -140,6 +140,66 @@ describe('花札:本地回归', () => {
 });
 
 describe('花札:回合与配对', () => {
+  it.each(['player', 'ai'] as const)('8 月二选一不能误收同号的 10 月鹿（%s）', async (side) => {
+    const { world } = await setupWorld(zeroRng);
+    try {
+      const h = hanafudaOf(world);
+      const deer = c(10, 'T');
+      const goose = c(8, 'T');
+      const chaff = c(8, 'K');
+      const moon = c(8, 'L');
+      h.turnOwner = side;
+      h.field = [deer, c(4, 'K'), goose, chaff];
+      h.playerHand = side === 'player' ? [moon] : [c(5, 'K')];
+      h.aiHand = side === 'ai' ? [moon] : [c(5, 'K')];
+      h.deck = [c(2, 'K')];
+      const act = (action: string, args: Record<string, unknown>) => world.webUi().invoke!('table', 'action', [{ action, ...args }]);
+      if (side === 'ai') {
+        const receipt = await aiAct(world, { action: 'play', index: 0 });
+        expect(receipt).toContain('index 0 = 芒上雁(8♥)；index 1 = 芒粕(8♣)');
+        await aiAct(world, { action: 'pick', index: 0 });
+      } else {
+        await act('hanafudaPlay', { index: 0 });
+        expect(await snapOf(world)).toMatchObject({ hanafudaPickKeys: ['8:1:0', '8:2:0'] });
+        await expect(act('hanafudaPick', { index: 0, cardKey: '10:1:0' })).rejects.toThrow();
+        expect(h.field).toContain(deer);
+        await act('hanafudaPick', { index: 0, cardKey: '8:1:0' });
+      }
+      const collected = side === 'ai' ? h.aiCollect : h.playerCollect;
+      expect(collected.tane).toEqual([goose]);
+      expect(collected.light).toEqual([moon]);
+      expect(h.field).toContain(deer);
+      expect(h.field).toContain(chaff);
+      expect(h.field).not.toContain(goose);
+    } finally { await world.stop(); }
+  });
+
+  it('山札翻出后用于二选一：先显示翻牌，再收正确候选并保留翻牌提示', async () => {
+    const { world } = await setupWorld(zeroRng);
+    try {
+      const h = hanafudaOf(world);
+      const deer = c(10, 'T');
+      const goose = c(8, 'T');
+      const chaff = c(8, 'K');
+      const moon = c(8, 'L');
+      h.field = [deer, goose, chaff];
+      h.playerHand = [c(1, 'K')];
+      h.aiHand = [c(5, 'K')];
+      h.deck = [c(2, 'K'), moon];
+      const act = (action: string, args: Record<string, unknown>) => world.webUi().invoke!('table', 'action', [{ action, ...args }]);
+      const reveal = { card: { r: 8, s: 0, id: 0 }, round: 1, side: 'player' };
+      expect(await act('hanafudaPlay', { index: 0 })).toMatchObject({ hanafudaLastReveal: reveal, hanafudaPickKeys: ['8:1:0', '8:2:0'] });
+      expect(await act('hanafudaPick', { index: 1, cardKey: '8:2:0' })).toMatchObject({ hanafudaLastReveal: reveal, hanafudaPickKeys: [] });
+      expect(h.playerCollect).toMatchObject({ light: [moon], kasu: [chaff] });
+      expect(h.field).toContain(deer);
+      expect(h.field).toContain(goose);
+      expect(h.deck).toEqual([c(2, 'K')]);
+      const status = await world.tools().find((t) => t.name === 'casino_table')!.handler({ action: 'status' }, CALL);
+      expect(status).toContain('山札翻出：芒上月(8♠)');
+      expect(status).toMatch(/的收集：光 芒上月\(8♠\).*粕 芒粕\(8♣\)/);
+      expect(status).not.toContain('2♣');
+    } finally { await world.stop(); }
+  });
   it('打出配场牌即收走;翻山札无配对留场;回合换对方', async () => {
     const { world } = await setupWorld(zeroRng);
     const h = hanafudaOf(world);

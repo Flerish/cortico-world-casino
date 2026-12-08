@@ -2,6 +2,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   freshHanafudaDeck,
+  hanafudaCardKey,
+  hanafudaCardName,
   evaluateYaku,
   isKikuKasutori,
   HANAFUDA_LIGHT,
@@ -28,8 +30,15 @@ describe('花札牌组构成', () => {
     for (let rank = 1; rank <= 12; rank++) {
       expect(deck.filter((c) => c.rank === rank).length).toBe(4);
     }
-    const keys = new Set(deck.map((c) => `${c.rank}-${c.suit}-${c.id}`));
+    const keys = new Set(deck.map(hanafudaCardKey));
     expect(keys.size).toBe(48);
+  });
+
+  it('12 个月的粕牌名称与月份一致，全部牌均有名称', () => {
+    expect(Array.from({ length: 12 }, (_, i) => hanafudaCardName(i + 1, HANAFUDA_KASU))).toEqual([
+      '松粕', '梅粕', '樱粕', '藤粕', '菖蒲粕', '牡丹粕', '萩粕', '芒粕', '菊粕', '红叶粕', '柳粕', '桐粕',
+    ]);
+    for (const card of freshHanafudaDeck()) expect(hanafudaCardName(card.rank, card.suit)).not.toBe('');
   });
 
   it('类别计数:光 5 / 种 9 / 短册 10 / 粕 24', () => {
