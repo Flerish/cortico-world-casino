@@ -10,6 +10,8 @@ import { panelText, type PanelText } from './strings.ts';
 import { buildRules, buildYaku } from './rules.ts';
 import { HANAFUDA_SVG_DEFS, hanafudaCardSvg, hanafudaCardLabel } from './hanafuda-cards.ts';
 import { hanafudaCardKey } from '../hanafuda.ts';
+import { formatCard } from '../cards.ts';
+import { itemDef, type ItemId } from '../item-blackjack.ts';
 
 import type { SeatView, HanafudaCollectView, PanelSnapshot as Snapshot } from '../panel-types.ts';
 
@@ -204,6 +206,9 @@ const ui = {
   onlineTimer: null as number | null,
   /** 观战模式:点左侧 AI 名字进入,看两位 AI 的牌局实况;再点返回好友列表。 */
   spectate: false,
+  /** 道具版点选位置:自己要改造/换出的牌索引、对方的牌索引(仅 item 阶段有效)。 */
+  ibOwnIndex: 0,
+  ibTargetIndex: 1,
 };
 /** 最近一次渲染的快照,规则浮层开合时用它重渲染。 */
 let current: Snapshot | null = null;
@@ -433,6 +438,8 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     .ib-card.hidden { background: repeating-linear-gradient(45deg, #24405a, #24405a 6px, #1c3249 6px, #1c3249 12px);
       color: #f4efe2; border: 1px solid rgba(244,239,226,.35); }
     .ib-card-total { font-size: 11px; color: #a33; }
+    .ib-card.pickable { cursor: pointer; outline: 1px dashed rgba(240,212,122,.45); }
+    .ib-card.sel { outline: 2px solid #f0d47a; box-shadow: 0 0 0 3px rgba(240,212,122,.25), 0 3px 8px rgba(0,0,0,.45); }
     .ib-total { font-size: 13px; color: #f0d47a; font-weight: 700; }
     .ib-items { display: flex; flex-direction: column; gap: 4px; align-items: center; color: #d8d2bf; font-size: 12px; }
     .ib-receipt { color: #f0d47a; background: rgba(0,0,0,.25); padding: 6px 12px; border-radius: 6px; }
@@ -1631,6 +1638,9 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
   // ── 21点道具版桌面 ──
   if (state.game === 'itemb') {
     const ibTable = el('div', 'ib-table');
+    const wf = state.waitingFor ?? null;
+    // 非道具阶段重置点选位置(保留当前局默认 0 / 1)。
+    if (wf !== 'item') { ui.ibOwnIndex = 0; ui.ibTargetIndex = 1; }
     const bankerText = state.banker === 'ai' ? T.itemb.bankerAi : T.itemb.bankerMe;
     const head = el('div', 'ib-head');
     head.append(
@@ -1643,14 +1653,23 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     ibTable.append(head);
 
     const cardRow = el('div', 'ib-cards');
+    // 道具阶段可点选位置:自己一张(改造/换出)与对方一张(换入/窥看),点选即更新选中索引。
+    const ibPickable = wf === 'item';
     const sideBlock = (title: string, cards: Array<{ text: string; total: number | null }> | undefined, isMine: boolean) => {
       const b = el('div', 'ib-side');
       b.append(el('div', 'ib-side-title', title));
       const row = el('div', 'ib-card-row');
-      for (const c of cards ?? []) {
+      const selIndex = isMine ? ui.ibOwnIndex : ui.ibTargetIndex;
+      for (const [i, c] of (cards ?? []).entries()) {
         const ce = el('div', c.text === T.itemb.hidden ? 'ib-card hidden' : 'ib-card');
         ce.append(el('span', 'ib-card-face', c.text));
         if (c.total !== null) ce.append(el('span', 'ib-card-total', String(c.total)));
+        if (ibPickable && i === selIndex) ce.classList.add('sel');
+        if (ibPickable) ce.classList.add('pickable');
+        if (ibPickable) ce.addEventListener('click', () => {
+          if (isMine) ui.ibOwnIndex = i; else ui.ibTargetIndex = i;
+          if (current) render(ctx, current);
+        }, { signal: ctx.signal });
         row.append(ce);
       }
       b.append(row);
@@ -1664,10 +1683,11 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     cardRow.append(sideBlock(T.itemb.myCards, state.ibPlayerCards, true));
     ibTable.append(cardRow);
 
-    // 道具陈列:规则是双方道具全程公开(只有用不用保密),两边都看得到对方的道具。
+    // 道具陈列:规则是双方道具全程公开(只有用不用保密),两边都看得到对方的道具。显示道具名而非内部 id。
+    const ibItemName = (id: string): string => itemDef(id as ItemId).name;
     const itemRow = el('div', 'ib-items');
-    itemRow.append(el('div', 'ib-item-line', `${T.itemb.items}:${(state.myItems ?? []).length ? state.myItems!.join('、') : T.itemb.noItems}`));
-    itemRow.append(el('div', 'ib-item-line', T.itemb.oppItems(state.oppItemCount ?? 0, (state.oppItems ?? []).join('、'))));
+    itemRow.append(el('div', 'ib-item-line', `${T.itemb.items}:${(state.myItems ?? []).length ? state.myItems!.map(ibItemName).join('、') : T.itemb.noItems}`));
+    itemRow.append(el('div', 'ib-item-line', T.itemb.oppItems(state.oppItemCount ?? 0, (state.oppItems ?? []).map(ibItemName).join('、'))));
     if ((state.privateReceipts ?? []).length) {
       const receipt = el('div', 'ib-receipt');
       receipt.append(el('div', 'ib-side-title', T.itemb.receipt));
@@ -1682,19 +1702,18 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       const banner = el('div', 'ib-result');
       banner.append(el('span', undefined, r.winner === 'carry'
         ? T.itemb.carryResult(r.pot)
-        : T.itemb.result(r.winner === 'ai' ? T.me : T.ai, r.reason, r.pot)));
+        : T.itemb.result(r.winner === 'ai' ? T.ai : T.me, r.reason, r.pot)));
       ibTable.append(banner);
     }
 
     // 玩家操作区:按 waitingFor 显示对应控件
     const controls = el('div', 'ib-controls');
     const act = (action: string, extra: Record<string, unknown> = {}) => void send(ctx, T, action, extra);
-    const wf = state.waitingFor;
     if (wf === 'shop') {
       const choices = state.offers ?? [];
       const picked = new Set<string>();
       for (const o of choices) {
-        const btn = el('button', 'ib-offer', `${o.item}(${o.price})`);
+        const btn = el('button', 'ib-offer', `${ibItemName(o.item)}(${o.price})`);
         btn.type = 'button';
         btn.addEventListener('click', () => {
           if (picked.has(o.item)) { picked.delete(o.item); btn.classList.remove('sel'); }
@@ -1720,7 +1739,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       const myItems = state.myItems ?? [];
       const chosen = new Set<number>();
       for (const [i, item] of myItems.entries()) {
-        const btn = el('button', 'ib-offer', item);
+        const btn = el('button', 'ib-offer', ibItemName(item));
         btn.type = 'button';
         btn.addEventListener('click', () => {
           if (chosen.has(i)) { chosen.delete(i); btn.classList.remove('sel'); }
@@ -1728,20 +1747,32 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
         }, { signal: ctx.signal });
         controls.append(btn);
       }
+      // 点选位置决定索引:改造用自己的牌;换牌/窥看用对方的牌(点选高亮见牌区)。
+      controls.append(el('span', 'casino-idle', T.itemb.pickHint(ui.ibOwnIndex + 1, ui.ibTargetIndex + 1)));
       const use = el('button', 'primary', T.itemb.useItems);
       use.type = 'button';
-      use.addEventListener('click', () => act('ib-use', { uses: [...chosen].map((i) => ({ item: myItems[i], cardIndex: 0, ownIndex: 0, targetIndex: 1 })) }), { signal: ctx.signal });
+      use.addEventListener('click', () => act('ib-use', {
+        uses: [...chosen].map((i) => {
+          const id = myItems[i]!;
+          if (id === 'lighter' || id === 'whiskey') return { item: id, cardIndex: ui.ibOwnIndex };
+          if (id === 'hat') return { item: id, ownIndex: ui.ibOwnIndex, targetIndex: ui.ibTargetIndex };
+          if (id === 'magnifier') return { item: id, targetIndex: ui.ibTargetIndex };
+          return { item: id };
+        }),
+      }), { signal: ctx.signal });
       controls.append(use);
-      // 满手时提供弃牌
+      // 满手时提供弃牌:弃选中的那件(未选则弃第一件)。
       if (myItems.length >= 3) {
         const discard = el('button', undefined, T.itemb.discard);
         discard.type = 'button';
-        discard.addEventListener('click', () => act('ib-discard', { index: 0 }), { signal: ctx.signal });
+        discard.addEventListener('click', () => act('ib-discard', { index: chosen.size ? Math.min(...chosen) : 0 }), { signal: ctx.signal });
         controls.append(discard);
       }
     } else if (wf === 'glue') {
-      for (const [i] of (state.glueChoices ?? []).entries()) {
-        const btn = el('button', 'primary', `${T.itemb.glue} ${i + 1}`);
+      // 候选按钮直接显示牌面与改造点数,不再是"第几张"盲选。
+      for (const [i, c] of (state.glueChoices ?? []).entries()) {
+        const face = formatCard(c) + (c.value !== undefined ? `(${c.value})` : '');
+        const btn = el('button', 'primary', `${T.itemb.glue}: ${face}`);
         btn.type = 'button';
         btn.addEventListener('click', () => act('ib-glue', { index: i }), { signal: ctx.signal });
         controls.append(btn);
