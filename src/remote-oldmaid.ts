@@ -49,6 +49,8 @@ export class RemoteOldMaid {
   /** 开一局:整副 52 张藏一张,轮流发完 51 张(先手先摸),弃初始对子;空手即胜。 */
   startHand(): void {
     if (this.state && !this.state.done) throw new Error('上一局还没结束');
+    // 弃牌堆每局从零开始:跨局累计会让双方误判"哪些牌已经出现过",也会把上一局的牌当成本局弃牌。
+    this.discards.length = 0;
     const deck = this.opts.deck ? [...this.opts.deck] : shuffled(freshDeck(), this.rng);
     const hidden = deck.pop()!; // 藏一张(数组尾部)
     const firstDrawer: 'bank' | 'player' = this.handsPlayed % 2 === 0 ? 'player' : 'bank'; // 先后手逐局轮换

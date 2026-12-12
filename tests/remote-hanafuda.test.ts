@@ -154,17 +154,46 @@ describe('联机花札:协议视图', () => {
     expect(decodeURIComponent(msg.kv.newYaku)).toBe('赤短 5文·流局牌 1文');
   });
 
-  it('残局:一方手牌先空而山札有牌 → 换手时自动补一张,不卡死', () => {
+  it('双方手牌打光即流局:山札还有牌也不再补手牌(与本地同规则)', () => {
     const e = newEngine();
     e.startHand();
     const st = e.state!;
-    st.playerHand.length = 0; // 客座手牌打光,山札还有牌
-    st.turn = 'bank'; // 先把回合交给庄家(开局默认客座先手)
-    e.bankRunTurn(); // 庄家自动打完这一回合 → finishTurn 轮到空手的客座
-    if (!st.done && st.phase !== 'decide' && !st.pickOwner) {
-      expect(st.playerHand.length).toBeGreaterThanOrEqual(1); // 空手方从山札补了牌(修复前恒为 0=无牌可打死循环)
-      expect(st.turn).toBe('player');
+    // 残局:双方各剩最后一张,场上无同月牌(不会进 pick),山札仍有牌。
+    st.playerHand = [{ rank: 3, suit: 2, id: 0 }];
+    st.bankHand = [{ rank: 4, suit: 2, id: 0 }];
+    st.field = [];
+    st.turn = 'bank';
+    e.bankRunTurn(); // 庄家打完自己最后一张 → 换客座
+    expect(st.done).toBe(false);
+    e.playerPlay(0); // 客座打完最后一张 → 双方手牌都为 0
+    expect(st.done).toBe(true);
+    expect(st.winner).toBe('draw');
+    expect(st.playerHand.length).toBe(0); // 修复前会从山札暗补一张
+    expect(st.deck.length).toBeGreaterThan(0);
+  });
+
+  it('固定牌序从发牌打到底:16 次出牌后双方手牌清空、山札剩 8,按流局收场', () => {
+    const e = newEngine();
+    e.startHand();
+    let guard = 0;
+    while (!e.state!.done && guard++ < 200) {
+      const st = e.state!;
+      if (st.pickOwner === 'player') e.playerPick(0);
+      else if (st.pickOwner === 'bank') e.bankPick();
+      else if (st.phase === 'decide') {
+        // 一律こいこい:确认手牌耗尽才是终点,不会因成役提前收手。
+        if (st.turn === 'player') e.playerKoikoi();
+        else e.bankKoikoi();
+      } else if (st.turn === 'player') e.playerPlay(0);
+      else e.bankRunTurn();
     }
+    const st = e.state!;
+    expect(st.done).toBe(true);
+    expect(st.winner).toBe('draw');
+    expect(st.bankHand.length).toBe(0);
+    expect(st.playerHand.length).toBe(0);
+    expect(st.deck.length).toBe(8); // 24 张山札只翻 16 张,不再被当手牌打掉
+    expect(e.handsPlayed).toBe(1);
   });
 
   it('stateParts 含 turn/stage/yourHand/field/score;牌名与本地映射一致', () => {

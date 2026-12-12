@@ -93,7 +93,7 @@ export class RemoteHanafuda {
     this.yakuOpts = { lightExclusive: true }; // 分值固定 fudawiki 档;联机双方口径必须一致
   }
 
-  /** 开一局:整副 48 张洗匀,手 8 / 场 8 / 山 32;场 4 同月重发(上限 10 次)。 */
+  /** 开一局:整副 48 张洗匀,手 8 / 场 8 / 山 24;场 4 同月重发(上限 10 次)。 */
   startHand(): void {
     if (this.state && !this.state.done) throw new Error('上一局还没结束');
     let deck = this.opts.deck ? [...this.opts.deck] : shuffled(freshHanafudaDeck(), this.rng);
@@ -238,7 +238,7 @@ export class RemoteHanafuda {
     else this.finishTurnFor(who);
   }
 
-  /** 回合末:役分有增 → 决策;否则换手(双方手牌与山札打空 → 流局)。 */
+  /** 回合末:役分有增 → 决策;否则换手(双方手牌打光 → 流局,山札不回流手牌)。 */
   private finishTurnFor(who: 'bank' | 'player'): void {
     const st = this.state!;
     this.refreshScore();
@@ -252,21 +252,22 @@ export class RemoteHanafuda {
       return;
     }
     st.newYaku = [];
-    if (st.bankHand.length === 0 && st.playerHand.length === 0 && st.deck.length === 0) {
+    this.advanceTurn(who);
+  }
+
+  /** 换手:山札只供每回合翻牌,双方手牌打光即终局(与本地同规则);
+   *  只有一方手牌空属异常牌序的兜底,把回合交给仍有手牌的一方(不再从山札暗补)。 */
+  private advanceTurn(who: 'bank' | 'player'): void {
+    const st = this.state!;
+    if (st.bankHand.length === 0 && st.playerHand.length === 0) {
       this.settleDraw();
       return;
     }
     const other: 'bank' | 'player' = who === 'bank' ? 'player' : 'bank';
-    st.turn = other;
-    st.turnStartScore = this.scoreOf(other);
-    st.phase = 'play';
-    // 残局修复(实测死锁):收对激进时一方手牌可比山札先空——轮到空手方无牌可打,reject 循环卡死。
-    // 规则自洽:空手方从山札暗补一张作为出牌资本;山札也空则流局(双方都无法再行动)。
     const otherHand = other === 'bank' ? st.bankHand : st.playerHand;
-    if (otherHand.length === 0) {
-      if (st.deck.length > 0) otherHand.push(st.deck.pop()!);
-      else { this.settleDraw(); return; }
-    }
+    st.turn = otherHand.length > 0 ? other : who;
+    st.turnStartScore = this.scoreOf(st.turn);
+    st.phase = 'play';
   }
 
   // ── 客座(协议动作) ──
@@ -349,21 +350,7 @@ export class RemoteHanafuda {
     const st = this.state!;
     st.phase = 'play';
     st.newYaku = [];
-    if (st.bankHand.length === 0 && st.playerHand.length === 0 && st.deck.length === 0) {
-      this.settleDraw();
-      return;
-    }
-    const other: 'bank' | 'player' = who === 'bank' ? 'player' : 'bank';
-    st.turn = other;
-    st.turnStartScore = this.scoreOf(other);
-    st.phase = 'play';
-    // 残局修复(实测死锁):收对激进时一方手牌可比山札先空——轮到空手方无牌可打,reject 循环卡死。
-    // 规则自洽:空手方从山札暗补一张作为出牌资本;山札也空则流局(双方都无法再行动)。
-    const otherHand = other === 'bank' ? st.bankHand : st.playerHand;
-    if (otherHand.length === 0) {
-      if (st.deck.length > 0) otherHand.push(st.deck.pop()!);
-      else { this.settleDraw(); return; }
-    }
+    this.advanceTurn(who);
   }
 
   private settleDraw(): void {
@@ -371,7 +358,7 @@ export class RemoteHanafuda {
     st.done = true;
     st.winner = 'draw';
     st.score = 0;
-    this.keyLog.push('流局(双方手牌山札打空,零分)');
+    this.keyLog.push('流局(双方手牌打光,零分)');
     this.handsPlayed++;
     this.lastSettle = { winner: 'push', delta: 0, reason: '双方都没收手,流局', playerChips: this.chips.player, bankChips: this.chips.bank, score: 0 };
   }
