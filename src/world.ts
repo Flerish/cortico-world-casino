@@ -42,7 +42,9 @@ import {
   YAKU_PRESET_NINTENDO,
   hanafudaCardName,
   hanafudaCardKey,
+  hanafudaKasuCount,
   hanafudaVisibleReveal,
+  isKikuKasutori,
   type YakuOptions,
   type HanaCard,
 } from './hanafuda.ts';
@@ -1105,8 +1107,14 @@ export class CasinoWorld implements World {
   /** 花札客座自动决策(联机延迟修复):按本地策略生成协议动作,LLM 只在事件里点评。
    *  kv 来自庄家的 state:yourHand/field/pickCards(牌名文本)、myScore/oppScore。 */
   private hanafudaAutoAction(kv: Record<string, string>): string[] {
+    const sevenDouble = this.opts.cfg.hanafudaSevenDouble;
     if (kv.stage === 'pick') return ['pick', String(hanafudaAiPick(parseCardList(kv.pickCards)))];
-    if (kv.stage === 'decide') return [hanafudaAiKoikoi(Number(kv.myScore ?? 0), Number(kv.oppScore ?? 0)) ? 'koikoi' : 'yame'];
+    if (kv.stage === 'decide') {
+      // 手牌已尽时こいこい等于主动把成役的分拖成流局,只能收手。
+      const handEmpty = !kv.yourHand || kv.yourHand === 'none';
+      const koikoi = !handEmpty && hanafudaAiKoikoi(Number(kv.myScore ?? 0), Number(kv.oppScore ?? 0), sevenDouble);
+      return [koikoi ? 'koikoi' : 'yame'];
+    }
     return ['play', String(hanafudaAiPlay(parseCardList(kv.yourHand), parseCardList(kv.field)))];
   }
 
@@ -1133,7 +1141,7 @@ export class CasinoWorld implements World {
         const st = engine?.state;
         if (!engine || !st || st.done) return;
         if (st.pickOwner === 'bank') { console.log('[casino] 花札兜底代打(庄家 pick)'); void this.bankApplyHanafudaAct(session, engine, 'pick', String(hanafudaAiPick(st.pickCards)), at, 'bank'); return; }
-        if (st.phase === 'decide') { if (st.turn === 'bank') { console.log('[casino] 花札兜底代打(庄家决策)'); void this.bankApplyHanafudaAct(session, engine, hanafudaAiKoikoi(st.bankScore, st.playerScore) ? 'koikoi' : 'yame', undefined, at, 'bank'); } return; }
+        if (st.phase === 'decide') { if (st.turn === 'bank') { console.log('[casino] 花札兜底代打(庄家决策)'); void this.bankApplyHanafudaAct(session, engine, hanafudaAiKoikoi(st.bankScore, st.playerScore, this.opts.cfg.hanafudaSevenDouble) ? 'koikoi' : 'yame', undefined, at, 'bank'); } return; }
         if (st.turn === 'bank') { console.log('[casino] 花札兜底代打(庄家出牌)'); void this.bankApplyHanafudaAct(session, engine, 'play', String(hanafudaAiPlay(st.bankHand, st.field)), at, 'bank'); }
         return;
       }
@@ -1932,10 +1940,12 @@ export class CasinoWorld implements World {
     const lines = [
       `${mt.statusGameHanafuda} ${mt.hanafudaStatusHead(h.round, this.opts.cfg.hanafudaRounds)} ${turnText}`,
       mt.hanafudaStatusScore(h.aiScore, h.playerScore, h.matchScores.ai, h.matchScores.player),
-      mt.hanafudaStatusCounts(h.aiCollect.light.length, h.aiCollect.tane.length, h.aiCollect.tan.length, h.aiCollect.kasu.length, h.playerCollect.light.length, h.playerCollect.tane.length, h.playerCollect.tan.length, h.playerCollect.kasu.length),
+      // 粕张数按"菊上杯也当粕"的实际口径给,否则模型会以为自己差 1 张粕役。
+      mt.hanafudaStatusCounts(h.aiCollect.light.length, h.aiCollect.tane.length, h.aiCollect.tan.length, hanafudaKasuCount(h.aiCollect), h.playerCollect.light.length, h.playerCollect.tane.length, h.playerCollect.tan.length, hanafudaKasuCount(h.playerCollect)),
       mt.hanafudaStatusHands(h.aiHand.map(formatCard), h.playerHand.length, h.field.map(formatCard), h.deck.length),
     ];
-    const labels = (c: HanafudaCollect) => [c.light, c.tane, c.tan, c.kasu].map((group) => group.map((card) => this.hanafudaCardLabel(card)).join('、') || '—');
+    const labels = (c: HanafudaCollect) => [c.light, c.tane, c.tan, [...c.kasu, ...c.tane.filter(isKikuKasutori)]]
+      .map((group, i) => group.map((card) => i === 3 && isKikuKasutori(card) ? `${this.hanafudaCardLabel(card)}(兼粕)` : this.hanafudaCardLabel(card)).join('、') || '—');
     lines.push(mt.hanafudaCollectDetail(labels(h.aiCollect), labels(h.playerCollect)));
     const reveal = hanafudaVisibleReveal(h);
     if (reveal) lines.push(mt.hanafudaRevealed(reveal.round, this.hanafudaCardLabel(reveal.card)));
@@ -2264,14 +2274,16 @@ export class CasinoWorld implements World {
       };
       const collectView = (names: string) => {
         const list = names && names !== 'none' ? names.split(',').filter(Boolean) : [];
-        const kindOf = (t: string) => (({ '♠': 'light', '♥': 'tane', '♣': 'kasu', '♦': 'tan' } as Record<string, string>)[t.slice(0, 1)] ?? 'kasu');
-        const view: HanafudaCollect = { light: [], tane: [], tan: [], kasu: [] };
+        const kindOf = (t: string) => (({ '♠': 'light', '♥': 'tane', '♣': 'kasu', '♦': 'tan' } as Record<string, string>)[t.slice(0, 1)] ?? 'kasu') as 'light' | 'tane' | 'tan' | 'kasu';
+        const view: Record<'light' | 'tane' | 'tan' | 'kasu', string[]> = { light: [], tane: [], tan: [], kasu: [] };
         // 显示名用真实役牌名(松上鹤…),而不是协议牌码(♦3)——主人实测客座收集区显示成花色符号的修复。
         const parse = parseCards(list.join(','));
         for (let i = 0; i < list.length; i++) {
           const t = list[i]!;
-          (view as unknown as Record<string, string[]>)[kindOf(t)].push(hanafudaCardName(parse[i]!.r, parse[i]!.s));
+          view[kindOf(t)].push(hanafudaCardName(parse[i]!.r, parse[i]!.s));
         }
+        // 菊上杯双属性:种区里有它就要在粕列补一条,口径与役识别一致(与本地面板同)。
+        if (view.tane.includes(hanafudaCardName(9, HANAFUDA_TANE))) view.kasu.push('菊上杯(兼粕)');
         return view;
       };
       // 观战席位约定(与其余三游戏一致):下方"我"席 = 本机 AI(庄家端=引擎 bank,客座端=kv you),上方"对手"席 = 对方。
@@ -2313,7 +2325,7 @@ export class CasinoWorld implements World {
       const myView = (cards: HanaCard[]) => cards.map((x) => ({ r: x.rank, s: x.suit, id: x.id }));
       const collectViewOf = (who: 'bank' | 'player') => {
         const c = who === 'bank' ? st.bankCollect : st.playerCollect;
-        return { light: c.light.map((x) => hanafudaCardName(x.rank, x.suit)), tane: c.tane.map((x) => hanafudaCardName(x.rank, x.suit)), tan: c.tan.map((x) => hanafudaCardName(x.rank, x.suit)), kasu: c.kasu.map((x) => hanafudaCardName(x.rank, x.suit)) };
+        return { light: c.light.map((x) => hanafudaCardName(x.rank, x.suit)), tane: c.tane.map((x) => hanafudaCardName(x.rank, x.suit)), tan: c.tan.map((x) => hanafudaCardName(x.rank, x.suit)), kasu: [...c.kasu.map((x) => hanafudaCardName(x.rank, x.suit)), ...c.tane.filter(isKikuKasutori).map(() => '菊上杯(兼粕)')] };
       };
       // 席位约定(与客座 kv 分支一致,修泄露):下方席 = 本机 AI(引擎 bank 侧,自己的牌明牌),
       // 上方席 = 远程对手(引擎 player 侧,只亮张数)——两机各看各的牌,不再完全相同(主人实测)。
@@ -3823,7 +3835,7 @@ export class CasinoWorld implements World {
     return null;
   }
 
-  /** 打出手牌第 index 张:配场牌(0 张留场 / 1 张收走 / 2 张选一张 / 3 张整摞),随后自动翻山札。 */
+  /** 打出手牌第 index 张:配场牌(0 张留场 / 1 张收走 / 2 张选一张 / 3 张及以上整摞),随后自动翻山札。 */
   private hanafudaPlayCard(who: 'ai' | 'player', index: number): string {
     const mt = this.mt();
     const h = this.state!.hanafuda!;
@@ -3844,7 +3856,11 @@ export class CasinoWorld implements World {
       this.broadcast();
       return mt.hanafudaPickPrompt(...this.hanafudaPickLabels(h));
     }
-    if (matched.length === 1) {
+    if (matched.length >= 3) {
+      // 场同月已成摞(开局就可能发出 3 张):一张同月牌一次收走整摞(研究文档 2.1/2.2「3 张则整摞收走」)。
+      // 修复前这种局面落到下面的 else,打出的牌被塞进场变成 4 张同月,整摞再也收不走。
+      this.hanafudaTakeStack(collect, card, matched);
+    } else if (matched.length === 1) {
       h.field.splice(h.field.indexOf(matched[0]!), 1);
       this.hanafudaTake(collect, card);
       this.hanafudaTake(collect, matched[0]!);
@@ -3852,6 +3868,14 @@ export class CasinoWorld implements World {
       h.field.push(card);
     }
     return this.hanafudaDrawPhase(who);
+  }
+
+  /** 同月成摞:打出的/翻出的牌与场上全部同月牌一起收走(场牌从场上整体移除)。 */
+  private hanafudaTakeStack(collect: HanafudaCollect, card: HanaCard, matched: readonly HanaCard[]): void {
+    const h = this.state!.hanafuda!;
+    h.field = h.field.filter((f) => f.rank !== card.rank);
+    this.hanafudaTake(collect, card);
+    for (const f of matched) this.hanafudaTake(collect, f);
   }
 
   /** 翻山札并处理配对;回合末按役分增量决定进决策还是换手。 */
@@ -3873,7 +3897,10 @@ export class CasinoWorld implements World {
         this.broadcast();
         return `${revealed}\n${mt.hanafudaPickPrompt(...this.hanafudaPickLabels(h))}`;
       }
-      if (matched.length === 1) {
+      if (matched.length >= 3) {
+        // 场同月已成摞,翻出的第 4 张同样一次收走整摞(与打出同月牌同口径)。
+        this.hanafudaTakeStack(collect, card, matched);
+      } else if (matched.length === 1) {
         h.field.splice(h.field.indexOf(matched[0]!), 1);
         this.hanafudaTake(collect, card);
         this.hanafudaTake(collect, matched[0]!);
@@ -3949,11 +3976,13 @@ export class CasinoWorld implements World {
     return `${hanafudaCardName(card.rank, card.suit)}(${card.rank === 11 ? 'J' : card.rank === 12 ? 'Q' : card.rank === 1 ? 'A' : String(card.rank)}${['♠', '♥', '♣', '♦'][card.suit]})`;
   }
 
-  /** こいこい:记继续,换对方行动(被反超则对方收手翻倍)。 */
+  /** こいこい:记继续,换对方行动(被反超则对方收手翻倍)。
+   *  手牌已尽时不能继续——那样只会把自己成役的分拖成流局,一律按收手结算并说明原因。 */
   private hanafudaKoikoi(who: 'ai' | 'player'): string {
     const mt = this.mt();
     const h = this.state!.hanafuda!;
     if (h.phase !== 'decide' || h.turnOwner !== who) throw new Error(mt.hanafudaNothingToDecide);
+    if (this.hanafudaHandOf(h, who).length === 0) return `${mt.hanafudaKoikoiNoHand}\n${this.hanafudaStop(who)}`;
     if (who === 'ai') h.aiKoikoi = true;
     else h.playerKoikoi = true;
     h.phase = 'playHand';
@@ -4013,6 +4042,7 @@ export class CasinoWorld implements World {
     if (h.round >= this.opts.cfg.hanafudaRounds) {
       h.matchOver = true;
       h.phase = 'over';
+      h.newYaku = []; // 整场结束:别让上一局的成役横幅留在结算画面上
       h.finalWinner = h.matchScores.ai > h.matchScores.player ? 'ai'
         : h.matchScores.player > h.matchScores.ai ? 'player' : 'draw';
     } else {

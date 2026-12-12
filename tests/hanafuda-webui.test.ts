@@ -16,6 +16,72 @@ import client from '../src/webui/client.ts';
 import { CasinoWorld } from '../src/world.ts';
 import { FakeHost } from './helpers/fake-host.ts';
 
+it('花札面板:中央役分以「你」为先(与席位牌一致);菊上杯在粕列标兼粕;手牌尽时只给收手', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'casino-hanafuda-webui-'));
+  const world = new CasinoWorld({ cfg: { ...CASINO_DEFAULTS, dealDelayMs: 0, proactiveInvite: false }, dataDir: dir, botDir: dir, timezone: 'UTC' });
+  const dom = new JSDOM('<main id="panel"></main>', { url: 'http://localhost/' });
+  const root = dom.window.document.getElementById('panel')!;
+  const abort = new dom.window.AbortController();
+
+  try {
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('window', dom.window);
+    const deck = freshHanafudaDeck();
+    const card = (rank: number, suit: number) => deck.find((c) => c.rank === rank && c.suit === suit)!;
+    const table = newTable(CASINO_DEFAULTS.startChips);
+    table.game = table.seatsOwner = 'hanafuda';
+    const h = Object.assign(newHanafudaState('player'), {
+      round: 1, phase: 'decide' as const,
+      // AI 三光 6 分,玩家 9♥ + 9 张纯粕 = 粕役成立 1 分 → 役分 你 1 — 对方 6
+      aiCollect: { light: [card(1, 0), card(3, 0), card(8, 0)], tane: [], tan: [], kasu: [] },
+      playerCollect: {
+        light: [], tane: [card(9, 1)], tan: [],
+        kasu: [card(1, 2), card(1, 2), card(2, 2), card(2, 2), card(3, 2), card(3, 2), card(4, 2), card(4, 2), card(5, 2)],
+      },
+      playerHand: [],
+      aiHand: [card(6, 2)],
+      field: [card(7, 2)],
+      deck: [card(11, 2)],
+    });
+    h.aiScore = 6;
+    h.playerScore = 1;
+    table.hanafuda = h;
+    saveTable(dir, table);
+    await world.start(new FakeHost());
+
+    const rpc = world.webUi().invoke!;
+    const ctx = {
+      pageId: 'world:casino', panelId: 'table', language: 'zh', root, signal: abort.signal,
+      invoke: async <T>(method: string, args?: unknown[]) => await rpc('table', method, args ?? []) as T,
+      stream: () => ({ open: true, send() {}, dispose() {} }),
+    } satisfies Pick<WebUiPanelContext, 'pageId' | 'panelId' | 'language' | 'root' | 'signal' | 'invoke' | 'stream'>;
+    await client.panels.table.mount(ctx as unknown as WebUiPanelContext);
+
+    // 中央横幅:玩家自己的分必须挂在「你」上(修复前把 AI 的分显示成你的)
+    const potText = root.querySelector('.hanafuda .pot-num')?.textContent ?? '';
+    expect(potText).toContain('你 1');
+    expect(potText).toContain('对方 6');
+
+    // 粕列把菊上杯按兼粕补一条,张数与役分口径一致(9 张纯粕 + 9♥ = 粕 10 张)
+    const cols = [...root.querySelectorAll('.hanafuda > .seat:last-child .hf-col')];
+    const kasuChips = [...cols[3]!.querySelectorAll('.hf-chip')].map((c) => c.textContent ?? '');
+    expect(kasuChips).toContain('菊上杯(兼粕)');
+    expect(kasuChips.length).toBe(10);
+
+    // 手牌已尽:こいこい 按钮不出现,只留收手 + 说明
+    const buttons = [...root.querySelectorAll<HTMLButtonElement>('.btnrow button')];
+    expect(buttons.length).toBe(1);
+    expect(buttons[0]!.textContent).toContain('收手');
+    expect(root.textContent).toContain('你的手牌已打完');
+  } finally {
+    abort.abort();
+    vi.unstubAllGlobals();
+    dom.window.close();
+    await world.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it.each([
   { index: 0, suit: 1, name: '芒上雁', collected: 'tane' },
   { index: 1, suit: 2, name: '芒粕', collected: 'kasu' },

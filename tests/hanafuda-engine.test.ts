@@ -110,7 +110,7 @@ describe('花札:本地回归', () => {
     }
   });
 
-  it('从真实发牌一直继续，16 次出牌后流局且山札剩 8 张', async () => {
+  it('从真实发牌一直继续:每出一张只翻一张山札,山札绝不被补成手牌', async () => {
     let seed = 1;
     const rng = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
     const { world } = await setupWorld(rng, { hanafudaRounds: 1 });
@@ -131,9 +131,12 @@ describe('花札:本地回归', () => {
           await invoke('table', 'action', [{ action: actions[action], index: 0 }]);
         }
       }
-      expect(plays).toBe(16);
-      expect(h.deck).toHaveLength(8);
-      expect(h).toMatchObject({ matchOver: true, finalWinner: 'draw', aiHand: [], playerHand: [], history: [{ round: 1, winner: 'draw' }] });
+      // 双方各 8 张:最多 16 次出牌就必然收场;若末手成役又喊こいこい,手牌已尽 → 按收手结算(第 15 手就结束)。
+      expect(plays).toBeGreaterThanOrEqual(15);
+      expect(plays).toBeLessThanOrEqual(16);
+      // 关键回归:山札只被翻、从不回流手牌 —— 翻出的张数恒等于出牌次数。
+      expect(h.deck).toHaveLength(24 - plays);
+      expect(h.matchOver).toBe(true);
     } finally {
       await world.stop();
     }
@@ -238,8 +241,24 @@ describe('花札:回合与配对', () => {
     await world.stop();
   });
 
-  it('index 越界被拒绝', async () => {
+  it('场同月已成摞(3 张):一张同月牌一次收走整摞,不把牌塞进场凑成 4 张', async () => {
     const { world } = await setupWorld(zeroRng);
+    try {
+      const h = hanafudaOf(world);
+      // 开局可能发出同月 3 张(规则文档 2.1:成摞,之后一张同月牌整摞收走)
+      h.field = [c(12, 'K', 0), c(12, 'K', 1), c(12, 'K', 2), c(4, 'K')];
+      h.playerHand = [c(12, 'L')];
+      h.deck = [c(7, 'K')];
+      h.aiHand = [c(5, 'K')];
+      const snap = (await world.webUi().invoke!('table', 'action', [{ action: 'hanafudaPlay', index: 0 }])) as Record<string, unknown>;
+      expect(h.field.every((f) => f.rank !== 12)).toBe(true); // 修复前:打出的桐凰被塞进场 → 4 张同月
+      expect((snap.fieldCards as Array<{ r: number }>).map((x) => x.r)).toEqual([4, 7]);
+      expect((snap.playerCollect as { kasu: unknown[] }).kasu.length).toBe(3);
+      expect((snap.playerCollect as { light: unknown[] }).light.length).toBe(1);
+    } finally { await world.stop(); }
+  });
+
+  it('index 越界被拒绝', async () => {    const { world } = await setupWorld(zeroRng);
     await expect(world.webUi().invoke!('table', 'action', [{ action: 'hanafudaPlay', index: 99 }])).rejects.toThrow();
     await expect(world.webUi().invoke!('table', 'action', [{ action: 'hanafudaPlay', index: -1 }])).rejects.toThrow();
     await world.stop();
@@ -247,12 +266,13 @@ describe('花札:回合与配对', () => {
 });
 
 describe('花札:役决策与结算', () => {
-  /** 把玩家收集区摆成"差一张 3♦ 即赤短"的残局,手牌 3♦、场牌 3♣(打出即配对收走凑齐)。 */
+  /** 把玩家收集区摆成"差一张 3♦ 即赤短"的残局,手牌 3♦、场牌 3♣(打出即配对收走凑齐)。
+   *  手牌留一张备用:末手牌打光时手牌已尽,こいこい会被引擎改判为收手(另一个测试专测这种局面)。 */
   async function setupAkatanPending(): Promise<{ world: CasinoWorld; host: FakeHost }> {
     const { world, host } = await setupWorld(zeroRng);
     const h = hanafudaOf(world);
     h.playerCollect.tan = [c(1, 'N'), c(2, 'N')];
-    h.playerHand = [c(3, 'N')];
+    h.playerHand = [c(3, 'N'), c(6, 'K')];
     h.field = [c(3, 'K')];
     h.deck = [c(4, 'K')];
     h.aiHand = [c(5, 'K')];
@@ -272,6 +292,27 @@ describe('花札:役决策与结算', () => {
     expect(snap.round).toBe(2);
     expect(snap.matchOver).toBe(false);
     await world.stop();
+  });
+
+  it('手牌已尽时こいこい被改判为收手:成役的分照常入账,不再白流局', async () => {
+    const { world } = await setupWorld(zeroRng, { hanafudaRounds: 1 });
+    try {
+      const h = hanafudaOf(world);
+      h.playerCollect.tan = [c(1, 'N'), c(2, 'N')];
+      h.playerHand = [c(3, 'N')]; // 最后一张
+      h.field = [c(3, 'K')];
+      h.deck = [c(4, 'K')];
+      h.aiHand = [c(5, 'K')];
+      await world.webUi().invoke!('table', 'action', [{ action: 'hanafudaPlay', index: 0 }]);
+      expect(h.phase).toBe('decide');
+      const snap = (await world.webUi().invoke!('table', 'action', [{ action: 'hanafudaKoikoi' }])) as Record<string, unknown>;
+      // 修复前:こいこい → 换手 → 对手打完最后一张 → 双方手牌空 → 流局,赤短 5 文白丢
+      expect(h.playerKoikoi).toBe(false);
+      expect(h.winner).toBe('player');
+      expect((snap.player as { chips: number }).chips).toBe(1005);
+      expect((snap.matchScores as { player: number }).player).toBe(5);
+      expect(snap.matchOver).toBe(true);
+    } finally { await world.stop(); }
   });
 
   it('koikoi 继续:记标记换手;对方收手时分数翻倍', async () => {
@@ -414,15 +455,24 @@ describe('花札 AI 决策纯函数', () => {
     expect(noMatch).toBe(2); // 无配对:先丢粕
   });
 
+  it('hanafudaAiPlay:收益按"实际入袋的牌"算——宁可打粕抢场上的光', () => {
+    // 打 1♣(粕)收场上 1♠(光)= 粕+光;打 2♦(短册)收 2♣(粕)= 短册+粕 → 抢光更值
+    expect(hanafudaAiPlay([c(1, 'K'), c(2, 'N')], [c(1, 'L'), c(2, 'K')])).toBe(0);
+  });
+
   it('hanafudaAiPick:两张同月收类别价值高的', () => {
     expect(hanafudaAiPick([c(1, 'K'), c(1, 'L')])).toBe(1);
     expect(hanafudaAiPick([c(1, 'L'), c(1, 'K')])).toBe(0);
   });
 
-  it('hanafudaAiKoikoi:不落后且 ≥4 文继续;落后收手', () => {
+  it('hanafudaAiKoikoi:不落后且 ≥4 文继续;落后收手;7 文以上收手吃七文翻倍', () => {
     expect(hanafudaAiKoikoi(5, 3)).toBe(true);
     expect(hanafudaAiKoikoi(4, 4)).toBe(true);
     expect(hanafudaAiKoikoi(2, 6)).toBe(false);
     expect(hanafudaAiKoikoi(0, 0)).toBe(false);
+    // 七文翻倍开着:7 文不落后就收手(14 文落袋),再搏 3 分只多 6 文
+    expect(hanafudaAiKoikoi(7, 6, true)).toBe(false);
+    // 关了七文翻倍:7 文照样按 4 文策略继续
+    expect(hanafudaAiKoikoi(7, 6, false)).toBe(true);
   });
 });

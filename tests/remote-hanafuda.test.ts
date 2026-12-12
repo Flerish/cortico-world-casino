@@ -55,14 +55,46 @@ describe('联机花札:发牌与轮换', () => {
   });
 });
 
+describe('联机花札:同月成摞与场牌顺序', () => {
+  it('场同月 3 张时一张同月牌收走整摞(不再把牌塞进场变成 4 张)', () => {
+    const e = newEngine();
+    e.startHand();
+    const st = e.state!;
+    st.playerHand = [{ rank: 12, suit: 0, id: 0 }];
+    st.field = [{ rank: 12, suit: 2, id: 0 }, { rank: 12, suit: 2, id: 1 }, { rank: 12, suit: 2, id: 2 }];
+    st.deck = [{ rank: 7, suit: 2, id: 0 }];
+    st.bankHand = [{ rank: 5, suit: 2, id: 0 }];
+    e.playerPlay(0);
+    expect(st.field.some((f) => f.rank === 12)).toBe(false);
+    expect(st.playerCollect.kasu.length).toBe(3);
+    expect(st.playerCollect.light.length).toBe(1);
+    expect(st.field.map((f) => f.rank)).toEqual([7]); // 翻出的 7 月留场
+  });
+
+  it('pick 只摘掉选中的那张,另一张留在原位(与本地同一套场牌顺序)', () => {
+    const e = newEngine();
+    e.startHand();
+    const st = e.state!;
+    st.field = [{ rank: 4, suit: 2, id: 0 }, { rank: 12, suit: 2, id: 0 }, { rank: 12, suit: 2, id: 1 }, { rank: 9, suit: 2, id: 0 }];
+    st.playerHand = [{ rank: 12, suit: 0, id: 0 }];
+    st.deck = [];
+    st.bankHand = [{ rank: 5, suit: 2, id: 0 }];
+    e.playerPlay(0);
+    expect(st.pickOwner).toBe('player');
+    e.playerPick(1); // 收 index 1,index 0 留场
+    expect(st.field.map((f) => f.rank)).toEqual([4, 12, 9]); // 留下的 12 月牌仍在原位(修复前被挪到末尾)
+  });
+});
+
 describe('联机花札:决策与结算', () => {
-  /** 摆"差一张 3♦ 即赤短"的残局:客座收集 [1♦,2♦]、手牌 [3♦]、场牌 [3♣](打出即配对凑齐)。 */
+  /** 摆"差一张 3♦ 即赤短"的残局:客座收集 [1♦,2♦]、手牌 [3♦]、场牌 [3♣](打出即配对凑齐)。
+   *  手牌留一张备用,否则末手打光后こいこい会被改判为收手(另一种局面的测试见下文)。 */
   function akatanPending(sevenDouble = true): RemoteHanafuda {
     const e = newEngine(sevenDouble);
     e.startHand();
     const st = e.state!;
     st.playerCollect.tan = [{ rank: 1, suit: 3, id: 0 }, { rank: 2, suit: 3, id: 0 }];
-    st.playerHand = [{ rank: 3, suit: 3, id: 0 }];
+    st.playerHand = [{ rank: 3, suit: 3, id: 0 }, { rank: 6, suit: 2, id: 0 }];
     st.field = [{ rank: 3, suit: 2, id: 0 }];
     st.deck = [{ rank: 4, suit: 2, id: 0 }];
     st.bankHand = [{ rank: 5, suit: 2, id: 0 }];
@@ -82,6 +114,24 @@ describe('联机花札:决策与结算', () => {
     const settle = e.settleParts()!;
     expect(settle.some((p) => p.startsWith('result=player'))).toBe(true);
     expect(settle.some((p) => p.startsWith('score=5'))).toBe(true);
+  });
+
+  it('手牌已尽时こいこい按收手结算:成役的分照常入账,不再白流局', () => {
+    const e = newEngine();
+    e.startHand();
+    const st = e.state!;
+    st.playerCollect.tan = [{ rank: 1, suit: 3, id: 0 }, { rank: 2, suit: 3, id: 0 }];
+    st.playerHand = [{ rank: 3, suit: 3, id: 0 }]; // 最后一张:打完手牌为空
+    st.field = [{ rank: 3, suit: 2, id: 0 }];
+    st.deck = [{ rank: 4, suit: 2, id: 0 }];
+    st.bankHand = [{ rank: 5, suit: 2, id: 0 }];
+    e.playerPlay(0);
+    expect(st.phase).toBe('decide');
+    e.playerKoikoi(); // 修复前:换庄 → 庄家出最后一张 → 双方空 → 流局,赤短 5 文白丢
+    expect(st.done).toBe(true);
+    expect(st.winner).toBe('player');
+    expect(st.score).toBe(5);
+    expect(e.chips.player).toBe(1005);
   });
 
   it('koikoi 继续:标记后换庄;庄家再收手时客座分翻倍划转', () => {
@@ -172,28 +222,30 @@ describe('联机花札:协议视图', () => {
     expect(st.deck.length).toBeGreaterThan(0);
   });
 
-  it('固定牌序从发牌打到底:16 次出牌后双方手牌清空、山札剩 8,按流局收场', () => {
+  it('固定牌序从发牌打到底:每出一张只翻一张山札,16 次出牌内必然收场', () => {
     const e = newEngine();
     e.startHand();
     let guard = 0;
+    let plays = 0;
     while (!e.state!.done && guard++ < 200) {
       const st = e.state!;
       if (st.pickOwner === 'player') e.playerPick(0);
       else if (st.pickOwner === 'bank') e.bankPick();
       else if (st.phase === 'decide') {
-        // 一律こいこい:确认手牌耗尽才是终点,不会因成役提前收手。
+        // 一律こいこい:手牌耗尽时引擎按收手结算,不会靠山札续命。
         if (st.turn === 'player') e.playerKoikoi();
         else e.bankKoikoi();
-      } else if (st.turn === 'player') e.playerPlay(0);
-      else e.bankRunTurn();
+      } else if (st.turn === 'player') { e.playerPlay(0); plays++; }
+      else { e.bankRunTurn(); plays++; }
     }
     const st = e.state!;
     expect(st.done).toBe(true);
-    expect(st.winner).toBe('draw');
-    expect(st.bankHand.length).toBe(0);
-    expect(st.playerHand.length).toBe(0);
-    expect(st.deck.length).toBe(8); // 24 张山札只翻 16 张,不再被当手牌打掉
+    expect(plays).toBeGreaterThanOrEqual(15);
+    expect(plays).toBeLessThanOrEqual(16);
+    expect(st.deck.length).toBe(24 - plays); // 山札只被翻,从不补进手牌
     expect(e.handsPlayed).toBe(1);
+    // 末手成役又喊こいこい → 手牌已尽 → 按收手结算(赢家非空),不再一律流局。
+    expect(st.winner).not.toBeNull();
   });
 
   it('stateParts 含 turn/stage/yourHand/field/score;牌名与本地映射一致', () => {

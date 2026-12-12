@@ -46,6 +46,7 @@ const zh = {
   hanafudaCollectDetail: (self: string[], owner: string[]) => `你的收集：光 ${self[0]}；种 ${self[1]}；短 ${self[2]}；粕 ${self[3]}。\n{{owner}}的收集：光 ${owner[0]}；种 ${owner[1]}；短 ${owner[2]}；粕 ${owner[3]}。`,
   hanafudaNotation: '牌面记号：♠ 光、♥ 种、♦ 短册、♣ 粕。月份：A 松、2 梅、3 樱、4 藤、5 菖蒲、6 牡丹、7 萩、8 芒、9 菊、10 红叶、J 柳、Q 桐。同点数就是同月；9♥（菊上杯）是种牌，也计入粕役。',
   hanafudaKoikoiCalled: 'こいこい!继续打——被对方反超收手的话,对方翻倍。',
+  hanafudaKoikoiNoHand: '你的手牌已打完,没法继续——こいこい只会把这一局拖成流局(成役的分白丢),已按收手结算。',
   hanafudaMatchOver: '整场花札已结束,面板可再来一场。',
   hanafudaRoundResult: (round: number, winner: string, score: number, matchAi: number, matchOwner: number, aiChips: number, ownerChips: number) =>
     `花札第 ${round} 局:${winner},${score} 文。累计文:你 ${matchAi} — {{owner}} ${matchOwner}。筹码:你 ${aiChips} — {{owner}} ${ownerChips}。`,
@@ -369,6 +370,7 @@ const en: ModelText = {
   hanafudaCollectDetail: (self, owner) => `Your captures: lights ${self[0]}; animals/items ${self[1]}; ribbons ${self[2]}; chaff ${self[3]}.\n{{owner}}’s captures: lights ${owner[0]}; animals/items ${owner[1]}; ribbons ${owner[2]}; chaff ${owner[3]}.`,
   hanafudaNotation: 'Notation: ♠ light, ♥ animal/item, ♦ ribbon, ♣ chaff. Months: A pine, 2 plum, 3 cherry, 4 wisteria, 5 iris, 6 peony, 7 bush clover, 8 pampas grass, 9 chrysanthemum, 10 maple, J willow, Q paulownia. Match by rank/month; ♥9 (sake cup) also counts towards chaff yaku.',
   hanafudaKoikoiCalled: 'Koikoi! Play on — if the opponent overtakes and stops, they double.',
+  hanafudaKoikoiNoHand: 'Your hand is empty, so koikoi can only drag this round into a draw (throwing away your yaku points) — settled as a stop instead.',
   hanafudaMatchOver: 'The Hanafuda match is over; start a new one from the panel.',
   hanafudaRoundResult: (round, winner, score, matchAi, matchOwner, aiChips, ownerChips) =>
     `Hanafuda round ${round}: ${winner}, ${score} points. Match totals: you ${matchAi} — {{owner}} ${matchOwner}. Chips: you ${aiChips} — {{owner}} ${ownerChips}.`,

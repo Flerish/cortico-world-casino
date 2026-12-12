@@ -44,6 +44,11 @@ export function isKikuKasutori(card: Card): boolean {
   return card.rank === 9 && card.suit === HANAFUDA_TANE;
 }
 
+/** 粕的实际张数:菊上杯归在种区收纳,但役识别按粕计一张(面板与状态文案都要按这个口径显示)。 */
+export function hanafudaKasuCount(collect: { tane: readonly Card[]; kasu: readonly Card[] }): number {
+  return collect.kasu.length + collect.tane.filter(isKikuKasutori).length;
+}
+
 /** 构造整副 48 张花札牌(程序化映射表,与研究文档 48 张映射表一比一)。 */
 export function freshHanafudaDeck(): HanaCard[] {
   const deck: HanaCard[] = [];
@@ -159,14 +164,17 @@ export function evaluateYaku(collected: readonly HanaCard[], opts: YakuOptions =
 
 const KIND_VALUE = [4, 3, 1, 2]; // 收牌价值按 suit 编码:0♠光 4 > 1♥种 3 > 2♣粕 1 > 3♦短册 2
 
-/** AI 打牌:能配对的牌里选收牌价值最高的;无配对时打价值最低的(先丢粕)。返回手牌索引。 */
+/** AI 打牌:能配对的牌里选"实际入袋的牌最值钱"的;无配对时打价值最低的(先丢粕)。返回手牌索引。
+ *  收益必须按**收走的牌**算:打出的手牌与场上的同月牌一起进收集区,只按手牌类别估值会把
+ *  "粕配场上的光"看得比"光配场上的粕"低,AI 就永远抢不到光(见 JOURNAL 2026-12-12)。 */
 export function hanafudaAiPlay(aiHand: readonly HanaCard[], field: readonly HanaCard[]): number {
   let best = 0;
   let bestGain = -Infinity;
   aiHand.forEach((c, i) => {
-    const matches = field.filter((f) => f.rank === c.rank).length;
-    // 有配对收益远高于无配对;无配对的牌按价值取负——越没用越先丢。
-    const gain = matches > 0 ? 10 + KIND_VALUE[c.suit]! * matches : -KIND_VALUE[c.suit]!;
+    const matched = field.filter((f) => f.rank === c.rank);
+    const value = [c, ...matched].reduce((sum, x) => sum + KIND_VALUE[x.suit]!, 0);
+    // 有配对收益远高于无配对;无配对的牌按自身价值取负——越没用越先丢。
+    const gain = matched.length > 0 ? 10 + value : -KIND_VALUE[c.suit]!;
     if (gain > bestGain) {
       bestGain = gain;
       best = i;
@@ -184,8 +192,10 @@ export function hanafudaAiPick(options: readonly HanaCard[]): number {
   return best;
 }
 
-/** AI こいこい 决策:分不落后且到 4 文就搏更高役;落后则收手落袋。 */
-export function hanafudaAiKoikoi(myScore: number, oppScore: number): boolean {
+/** AI こいこい 决策:手牌已尽时只能收手(否则本局直接流局、成役的分白丢);
+ *  7 文以上且不落后时收手利用七文翻倍(继续搏 3 分只多 6 文,风险不成比例);其余分不落后且到 4 文就搏更高役。 */
+export function hanafudaAiKoikoi(myScore: number, oppScore: number, sevenDouble = true): boolean {
+  if (sevenDouble && myScore >= 7 && myScore >= oppScore) return false;
   if (myScore >= 4 && myScore >= oppScore) return true;
   return myScore > oppScore;
 }

@@ -131,7 +131,7 @@ const zh = {
   `,
   rulesHanafudaHtml: `
     <h4>怎么开局</h4>
-    <p>点「开局」→ 整副 48 张花札(12 个月 × 4 张)洗匀 → 双方各 8 张手牌、场中 8 张明牌、山札 24 张 → 先手打牌(首局你先,之后每局轮换)。</p>
+    <p>点「开局」→ 整副 48 张花札(12 个月 × 4 张)洗匀 → 双方各 8 张手牌、场中 8 张明牌、山札 24 张 → 先手打牌(首局掷硬币定谁先,之后每局轮换)。</p>
     <p>记号：♠ 光、♥ 种、♦ 短册、♣ 粕。月份：A 松、2 梅、3 樱、4 藤、5 菖蒲、6 牡丹、7 萩、8 芒、9 菊、10 红叶、J 柳、Q 桐。</p>
     <h4>回合怎么走</h4>
     <ul>
@@ -298,6 +298,7 @@ const zh = {
     aiTurn: 'AI 打牌中…(它已收到通知)',
     pickPrompt: '场上有两张同月牌:点一张收走它(另一张留场)',
     koikoiBtn: 'こいこい(继续)',
+    koikoiNoHand: '你的手牌已打完,没法继续——こいこい只会把这局拖成流局,只能收手结算',
     stopBtn: '收手结算',
     winnerYou: '你胜',
     winnerOpp: '对方胜',
@@ -525,7 +526,7 @@ const en: PanelText = {
   `,
   rulesHanafudaHtml: `
     <h4>Starting a game</h4>
-    <p>Tap "Start" → shuffle 48 cards → 8 cards per player, 8 face up on the field, 24 in the deck. The first mover alternates (you start round 1).</p>
+    <p>Tap "Start" → shuffle 48 cards → 8 cards per player, 8 face up on the field, 24 in the deck. The first mover alternates (a coin flip decides round 1).</p>
     <p>Notation: ♠ light, ♥ animal/item, ♦ ribbon, ♣ chaff. Months: A pine, 2 plum, 3 cherry, 4 wisteria, 5 iris, 6 peony, 7 bush clover, 8 pampas grass, 9 chrysanthemum, 10 maple, J willow, Q paulownia.</p>
     <h4>A turn</h4>
     <ul>
@@ -693,6 +694,7 @@ const en: PanelText = {
     aiTurn: 'The AI is playing… (it has been notified)',
     pickPrompt: 'Two matching field cards: click one to take it (the other stays)',
     koikoiBtn: 'Koikoi (keep going)',
+    koikoiNoHand: 'Your hand is empty — koikoi would only drag this round into a draw. Stop & settle instead',
     stopBtn: 'Stop & settle',
     winnerYou: 'you won',
     winnerOpp: 'they won',

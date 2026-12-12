@@ -163,7 +163,7 @@ export class RemoteHanafuda {
     st.playerScore = evaluateYaku(this.collectAll('player'), this.yakuOpts).total;
   }
 
-  /** 打出手牌并处理配对(0 留场 / 1 收走 / 2 待选 / 3 整摞),随后翻山札。 */
+  /** 打出手牌并处理配对(0 留场 / 1 收走 / 2 待选 / 3 张及以上整摞),随后翻山札。 */
   private playFor(who: 'bank' | 'player', index: number): void {
     const st = this.state!;
     if (st.done) throw new Error('本局已结束');
@@ -181,7 +181,10 @@ export class RemoteHanafuda {
       this.refreshScore();
       return;
     }
-    if (matched.length === 1) {
+    if (matched.length >= 3) {
+      // 场同月已成摞:一张同月牌一次收走整摞(与本地同规则;修复前会塞进场变成 4 张)。
+      this.takeStack(who, card, matched);
+    } else if (matched.length === 1) {
       st.field.splice(st.field.indexOf(matched[0]!), 1);
       this.takeFor(who, card);
       this.takeFor(who, matched[0]!);
@@ -190,6 +193,14 @@ export class RemoteHanafuda {
     }
     this.refreshScore();
     this.drawPhaseFor(who);
+  }
+
+  /** 同月成摞:打出的/翻出的牌与场上全部同月牌一起收走。 */
+  private takeStack(who: 'bank' | 'player', card: HanaCard, matched: readonly HanaCard[]): void {
+    const st = this.state!;
+    st.field = st.field.filter((f) => f.rank !== card.rank);
+    this.takeFor(who, card);
+    for (const f of matched) this.takeFor(who, f);
   }
 
   /** 翻山札并处理配对;回合末按役分增量决定进决策还是换手。 */
@@ -205,7 +216,10 @@ export class RemoteHanafuda {
         st.pendingDraw = false;
         return;
       }
-      if (matched.length === 1) {
+      if (matched.length >= 3) {
+        // 场同月已成摞,翻出的第 4 张同样一次收走整摞。
+        this.takeStack(who, card, matched);
+      } else if (matched.length === 1) {
         st.field.splice(st.field.indexOf(matched[0]!), 1);
         this.takeFor(who, card);
         this.takeFor(who, matched[0]!);
@@ -223,9 +237,10 @@ export class RemoteHanafuda {
     if (st.pickOwner !== who || !st.pendingCard) throw new Error('现在没有场牌选择要做');
     if (!Number.isInteger(index) || index < 0 || index >= st.pickCards.length) throw new Error(`index 要在 0 到 ${st.pickCards.length - 1} 之间`);
     const chosen = st.pickCards[index]!;
-    const keep = st.pickCards[1 - index]!;
-    st.field = st.field.filter((f) => f !== chosen && f !== keep);
-    st.field.push(keep);
+    // 只把选中的那张从场上摘掉,另一张留在原位(与本地同一套顺序,别把留下的牌挪到末尾)。
+    const fieldIndex = st.field.indexOf(chosen);
+    if (fieldIndex < 0) throw new Error('场牌已变化,请按最新局面重选');
+    st.field.splice(fieldIndex, 1);
     this.takeFor(who, chosen);
     this.takeFor(who, st.pendingCard);
     st.pickOwner = null;
@@ -284,6 +299,7 @@ export class RemoteHanafuda {
     const st = this.state!;
     if (st.done) throw new Error('本局已结束');
     if (st.phase !== 'decide' || st.turn !== 'player') throw new Error('现在没有成役决策要做');
+    if (this.handOf('player').length === 0) { this.koikoiBlocked('player'); return; }
     st.playerKoikoi = true;
     this.keyLog.push(`客喊こいこい(${st.newYaku.join('/')} 暂不收,赌${st.playerScore + 1}+ 文)`);
     this.endTurnAfterDecide('player');
@@ -309,6 +325,7 @@ export class RemoteHanafuda {
     const st = this.state!;
     if (st.done) throw new Error('本局已结束');
     if (st.phase !== 'decide' || st.turn !== 'bank') throw new Error('现在没有庄家的成役决策');
+    if (this.handOf('bank').length === 0) { this.koikoiBlocked('bank'); return; }
     st.bankKoikoi = true;
     this.keyLog.push(`庄喊こいこい(${st.newYaku.join('/')} 暂不收)`);
     this.endTurnAfterDecide('bank');
@@ -341,9 +358,16 @@ export class RemoteHanafuda {
     const st = this.state!;
     if (st.done) throw new Error('本局已结束');
     if (st.phase !== 'decide' || st.turn !== 'bank') throw new Error('现在没有庄家的成役决策');
+    if (koikoi && this.handOf('bank').length === 0) { this.koikoiBlocked('bank'); return; }
     if (koikoi) st.bankKoikoi = true;
     else this.settle('bank');
     if (!st.done) this.endTurnAfterDecide('bank');
+  }
+
+  /** 手牌已尽时こいこい没有意义(只会把自己成役的分拖成流局):按收手结算并记一笔战报。 */
+  private koikoiBlocked(who: 'bank' | 'player'): void {
+    this.keyLog.push(`${who === 'bank' ? '庄' : '客'}手牌已尽,こいこい不可用,自动收手`);
+    this.settle(who);
   }
 
   private endTurnAfterDecide(who: 'bank' | 'player'): void {

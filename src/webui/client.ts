@@ -1967,8 +1967,8 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     // 中央:役分横幅 + 场牌 + 山札
     const pot = el('div', 'pot');
     const potInner = el('div', 'pot-inner');
-    potInner.append(el('div', 'pot-num', T.hanafuda.scoreLabel(state.aiScore ?? 0, state.playerScore ?? 0)));
-    potInner.append(el('div', undefined, T.hanafuda.matchLabel(state.matchScores?.ai ?? 0, state.matchScores?.player ?? 0) + ' · ' + T.hanafuda.deckLabel(state.deckCount ?? 0)));
+    potInner.append(el('div', 'pot-num', T.hanafuda.scoreLabel(state.playerScore ?? 0, state.aiScore ?? 0)));
+    potInner.append(el('div', undefined, T.hanafuda.matchLabel(state.matchScores?.player ?? 0, state.matchScores?.ai ?? 0) + ' · ' + T.hanafuda.deckLabel(state.deckCount ?? 0)));
     if ((state.newYaku ?? []).length) potInner.append(el('div', 'hf-yaku', T.hanafuda.yakuBanner((state.newYaku ?? []).join(' · '))));
     pot.append(potInner);
     felt.append(pot);
@@ -2031,13 +2031,21 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     // ── 决策:こいこい / 收手 ──
     if (!hfEnded && state.phase === 'decide' && hfTurnOwner === 'player') {
       const row = el('div', 'btnrow');
-      const koikoi = el('button', 'primary', T.hanafuda.koikoiBtn);
-      koikoi.type = 'button';
-      koikoi.addEventListener('click', () => void send(ctx, T, 'hanafudaKoikoi'), { signal: ctx.signal });
+      // 手牌已尽时こいこい只会把已成役的分拖成流局(引擎也按收手处理):只给收手并说明原因。
+      if ((state.handCards ?? []).length === 0) {
+        const hint = el('div', 'banner wait');
+        hint.append(el('span', 'banner-text', T.hanafuda.koikoiNoHand));
+        wrap.append(hint);
+      } else {
+        const koikoi = el('button', 'primary', T.hanafuda.koikoiBtn);
+        koikoi.type = 'button';
+        koikoi.addEventListener('click', () => void send(ctx, T, 'hanafudaKoikoi'), { signal: ctx.signal });
+        row.append(koikoi);
+      }
       const stop = el('button', 'danger', T.hanafuda.stopBtn);
       stop.type = 'button';
       stop.addEventListener('click', () => void send(ctx, T, 'hanafudaStop'), { signal: ctx.signal });
-      row.append(koikoi, stop);
+      row.append(stop);
       wrap.append(row);
     } else if (!hfEnded && hfPickOwner === 'player') {
       // pick 提示已在场牌下方;此占位避免空操作区
