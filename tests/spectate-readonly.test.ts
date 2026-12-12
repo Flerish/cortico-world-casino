@@ -38,7 +38,6 @@ it('观战是只读视角:牌桌上的跟注按钮不会把动作发给本地牌
       starpostEnabled: true,
       starpostBotId: ME,
       starpostToken: 't'.repeat(32),
-      starpostPollMs: 0,
       starpostServer: 'https://sp.example',
     },
     dataDir: dir,

@@ -31,7 +31,6 @@ async function makeWorld(scratchDir: string): Promise<CasinoWorld> {
     starpostEnabled: true,
     starpostBotId: ME,
     starpostToken: 't'.repeat(32),
-    starpostPollMs: 0,
     starpostServer: 'https://sp.example',
   });
   const world = new CasinoWorld({ cfg: ctx.cfg, timezone: 'Asia/Shanghai', dataDir: ctx.dataDir, botDir: ctx.botDir, rng: () => 0, starpostPost: post });

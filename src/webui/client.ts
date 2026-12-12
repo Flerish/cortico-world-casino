@@ -827,6 +827,10 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       // 每秒刷新一次状态(轻拉缓存快照,减少后台消耗);离开联机页时清除。
       if (ui.onlineTimer !== null) clearInterval(ui.onlineTimer);
       ui.onlineTimer = window.setInterval(() => void refresh(), 1000);
+      // 面板被卸载(signal abort)时轮询必须停:否则面板已销毁仍在后台每秒拉一次状态。
+      ctx.signal.addEventListener('abort', () => {
+        if (ui.onlineTimer !== null) { clearInterval(ui.onlineTimer); ui.onlineTimer = null; }
+      }, { once: true });
     } else {
       // ── 本地模式:游戏大厅(可滚动列表 + 搜索;以后新玩法往列表里加卡即可) ──
       const head = el('div', 'lobby-head');
