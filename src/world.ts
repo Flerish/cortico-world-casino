@@ -2296,7 +2296,8 @@ export class CasinoWorld implements World {
           game: 'hanafuda',
           phase: kv.stage === 'pick' ? 'playHand' : kv.stage === 'decide' ? 'decide' : 'playHand',
           round: session.handsTotal + 1,
-          roundsTotal: this.opts.cfg.hanafudaRounds,
+          // 联机花札是一手一局的单局制(比分不累计):局数给 0,面板显示「第 N 局」而不是「第 N/3 局」。
+          roundsTotal: 0,
           turnOwner: kv.turn === 'you' ? 'player' : 'ai',
           matchOver: false,
           finalWinner: null,
@@ -2308,7 +2309,7 @@ export class CasinoWorld implements World {
           playerCollect: collectView(kv.myCollect),
           aiScore: Number(kv.oppScore ?? 0),
           playerScore: Number(kv.myScore ?? 0),
-          matchScores: { ai: 0, player: 0 },
+          // 联机不比累计文:不下发 matchScores,面板不渲染「累计文」。
           pickOwner: kv.stage === 'pick' ? (kv.turn === 'you' ? 'player' : 'ai') : null,
           // 二选一的候选牌(协议 pickCards,仅本方该选时才下发):面板据此高亮场上那两张。
           // 协议只带花色+点数,id 恒 0 —— 与下方 fieldCards 的解析结果一致,key 能对上。
@@ -2334,7 +2335,8 @@ export class CasinoWorld implements World {
         game: 'hanafuda',
         phase: st.pickOwner ? 'playHand' : st.phase === 'decide' ? 'decide' : 'playHand',
         round: session.handsTotal + 1,
-        roundsTotal: this.opts.cfg.hanafudaRounds,
+        // 联机花札单局制,同上。
+        roundsTotal: 0,
         turnOwner: st.turn === 'bank' ? 'player' : 'ai',
         matchOver: false,
         finalWinner: null,
@@ -2346,7 +2348,7 @@ export class CasinoWorld implements World {
         playerCollect: collectViewOf('bank'),
         aiScore: st.playerScore,
         playerScore: st.bankScore,
-        matchScores: { ai: 0, player: 0 },
+        // 联机不比累计文,同上。
         pickOwner: st.pickOwner ? (st.pickOwner === 'bank' ? 'player' : 'ai') : null,
         // 本机(庄家)要选时也把候选牌给面板,观战视角能看到"这两张要选一",不再只高亮为空。
         hanafudaPickKeys: st.pickOwner ? st.pickCards.map((c) => hanafudaCardKey(c)) : [],

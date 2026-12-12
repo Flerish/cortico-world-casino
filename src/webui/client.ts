@@ -1968,7 +1968,11 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     const pot = el('div', 'pot');
     const potInner = el('div', 'pot-inner');
     potInner.append(el('div', 'pot-num', T.hanafuda.scoreLabel(state.playerScore ?? 0, state.aiScore ?? 0)));
-    potInner.append(el('div', undefined, T.hanafuda.matchLabel(state.matchScores?.player ?? 0, state.matchScores?.ai ?? 0) + ' · ' + T.hanafuda.deckLabel(state.deckCount ?? 0)));
+    const meta: string[] = [];
+    // 联机花札是一手一局的单局制,不下发 matchScores:没有累计文就不渲染这一段,别显示「累计文 0 — 0」。
+    if (state.matchScores) meta.push(T.hanafuda.matchLabel(state.matchScores.player ?? 0, state.matchScores.ai ?? 0));
+    meta.push(T.hanafuda.deckLabel(state.deckCount ?? 0));
+    potInner.append(el('div', undefined, meta.join(' · ')));
     if ((state.newYaku ?? []).length) potInner.append(el('div', 'hf-yaku', T.hanafuda.yakuBanner((state.newYaku ?? []).join(' · '))));
     pot.append(potInner);
     felt.append(pot);
