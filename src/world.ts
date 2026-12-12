@@ -3636,7 +3636,7 @@ export class CasinoWorld implements World {
     return who === 'ai' ? h.aiScore : h.playerScore;
   }
 
-  /** 发一局:整副 48 张洗匀,手牌 8 + 场牌 8 + 山札 32;场牌 4 张同月即流局重发(上限 10 次)。 */
+  /** 发一局:整副 48 张洗匀,双方手牌各 8 + 场牌 8 + 山札 24;场牌 4 张同月即流局重发(上限 10 次)。 */
   private dealHanafudaRound(): void {
     const mt = this.mt();
     const state = this.state!;
@@ -3660,6 +3660,7 @@ export class CasinoWorld implements World {
     h.pickCards = [];
     h.pendingCard = null;
     h.pendingDraw = false;
+    delete h.lastReveal;
     h.newYaku = [];
     // 花札每局整副新牌;shoe/drawn 是 21 点的靴,花札不共用。
     let deck = shuffled(freshHanafudaDeck(), this.opts.rng ?? Math.random);
@@ -3726,15 +3727,11 @@ export class CasinoWorld implements World {
   }
 
   private prepareHanafudaTurn(h: HanafudaState): string | null {
-    const hand = this.hanafudaHandOf(h, h.turnOwner);
-    if (hand.length === 0) {
-      const card = h.deck.pop();
-      if (card) hand.push(card);
-      else {
-        const other = h.turnOwner === 'ai' ? 'player' : 'ai';
-        if (this.hanafudaHandOf(h, other).length === 0) return this.settleHanafudaDraw();
-        h.turnOwner = other;
-      }
+    // 山札只供回合翻牌；双方都没有手牌时，即使山札未空也结束本局。
+    if (this.hanafudaHandOf(h, h.turnOwner).length === 0) {
+      const other = h.turnOwner === 'ai' ? 'player' : 'ai';
+      if (this.hanafudaHandOf(h, other).length === 0) return this.settleHanafudaDraw();
+      h.turnOwner = other;
     }
     h.turnStartScore = this.hanafudaScoreOf(h, h.turnOwner);
     h.phase = 'playHand';
@@ -4057,6 +4054,16 @@ export class CasinoWorld implements World {
         this.broadcast();
         await this.resumeActiveGame();
       }
+      return this.snapshot();
+    }
+    if (action === 'abandon') {
+      // 放弃挂起的那一场:归档并清掉存档槽,人回到大厅,不必被迫重开一局。
+      const game = String(arg.game ?? '');
+      if (!this.isLocalGame(game)) throw new Error(mt.errNewgameKind);
+      if (state.game !== null) throw new Error(mt.handNotFinished);
+      if (!this.canResumeLocalGame(game)) throw new Error(mt.errNothingToResume);
+      this.archiveSession(game);
+      this.broadcast();
       return this.snapshot();
     }
     if (action === 'again') {

@@ -126,6 +126,9 @@ export interface PanelSnapshot {
   aiHoleCount?: number;
   aiCommitted?: number;
   playerCommitted?: number;
+  playerStreet?: number;
+  aiStreet?: number;
+  potUncalled?: number;
   aiFolded?: boolean;
   playerFolded?: boolean;
   aiAllIn?: boolean;

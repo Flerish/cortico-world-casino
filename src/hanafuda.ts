@@ -31,7 +31,7 @@ export function hanafudaCardKey(card: HanaCard): string {
 /** 旧档若停在翻山札二选一，挂起的那张本来就是公开牌。 */
 export function hanafudaVisibleReveal(h: Pick<import('./table.ts').HanafudaState, 'pickOwner' | 'pendingCard' | 'pendingDraw' | 'round' | 'lastReveal'>) {
   if (h.pickOwner && h.pendingCard && !h.pendingDraw) return { card: h.pendingCard, round: h.round, side: h.pickOwner };
-  return h.lastReveal;
+  return h.lastReveal?.round === h.round ? h.lastReveal : undefined;
 }
 
 export const HANAFUDA_LIGHT = 0; // ♠ 光(松鹤/樱幕/芒月/柳雨/桐凰)

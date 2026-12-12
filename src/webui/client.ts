@@ -889,7 +889,10 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       const cancel = el('button', undefined, T.gamePicker.resumeCancel);
       cancel.type = 'button';
       cancel.addEventListener('click', () => { if (current) render(ctx, current); }, { signal: ctx.signal });
-      row.append(cont, restart, cancel);
+      const abandon = el('button', 'danger', T.gamePicker.resumeAbandon);
+      abandon.type = 'button';
+      abandon.addEventListener('click', () => void send(ctx, T, 'abandon', { game }), { signal: ctx.signal });
+      row.append(cont, restart, abandon, cancel);
       card.append(row);
       overlay.append(card);
       wrap.append(overlay);
@@ -1283,6 +1286,9 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       aiHoleCount: state.aiHoleCount ?? 0,
       aiCommitted: state.aiCommitted ?? 0,
       playerCommitted: state.playerCommitted ?? 0,
+      playerStreet: state.playerStreet ?? 0,
+      aiStreet: state.aiStreet ?? 0,
+      potUncalled: state.potUncalled ?? 0,
       aiFolded: state.aiFolded ?? false,
       aiAllIn: state.aiAllIn ?? false,
       playerAllIn: state.playerAllIn ?? false,
@@ -1328,6 +1334,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     const potNumRow = el('div', undefined, `${T.holdem.potLabel} `);
     potNumRow.append(el('span', 'pot-num', String(he.pot)));
     if (he.pot > 0) potNumRow.append(chipStackEl(he.pot));
+    if (he.potUncalled > 0) potNumRow.append(el('span', 'info-pill', T.holdem.uncalledNote(he.potUncalled)));
     potInner.append(potNumRow);
     if (he.round > 0) potInner.append(el('div', undefined, T.holdem.roundLabel(he.round, phaseName)));
     const communityRow = el('div', 'cards');
@@ -1353,7 +1360,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       playerCardsRow.append(cardEl('', true));
     }
     playerSeat.append(playerCardsRow);
-    playerSeat.append(el('div', 'total-pill', `本手投入 ${he.playerCommitted} / 底池 ${he.pot}`));
+    playerSeat.append(el('div', 'total-pill', `本手投入 ${he.playerCommitted} · ${T.holdem.streetLabel} ${he.playerStreet} / 底池 ${he.pot}`));
     const playerFoot = el('div', 'seat-head');
     playerFoot.append(chipsEl(T.chips, state.player.chips, 'gold'));
     playerFoot.append(statsEl(T, state.player));
@@ -1389,36 +1396,43 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       row.append(deal);
       wrap.append(row);
     } else if (myTurn) {
-      const toCall = Math.max(0, he.currentBet - he.playerCommitted);
+      const toCall = Math.max(0, he.currentBet - he.playerStreet);
       const isBet = he.currentBet === 0;
       const myAvail = Math.max(0, state.player.chips - he.playerCommitted);
       const minTo = isBet ? he.blinds.bb : he.currentBet + he.minRaise;
-      const allinTarget = he.playerCommitted + myAvail;
+      const allinTarget = he.playerStreet + myAvail;
       const maxTo = Math.min(he.streetCap, allinTarget);
-      const canFullRaise = maxTo >= minTo;
-      // 常规最小加注超过单街封顶时,若不足额全押仍高于现注,只剩"全押"这一个合法加注目标;
-      // 对方已全押时任何加注都非法,构建器整个隐藏。
-      const allinOnly = !canFullRaise && !he.aiAllIn && allinTarget > (isBet ? 0 : he.currentBet);
+      const canFullRaise = !he.aiAllIn && maxTo >= minTo;
+      const allinOnly = !he.aiAllIn && allinTarget > he.currentBet && allinTarget < minTo && allinTarget <= he.streetCap;
       const row = el('div', 'btnrow');
       const foldBtn = el('button', 'danger', T.holdem.fold);
       foldBtn.type = 'button';
       foldBtn.addEventListener('click', () => void send(ctx, T, 'fold'), { signal: ctx.signal });
       row.append(foldBtn);
-      if (toCall === 0) {
-        const check = el('button', 'primary', T.holdem.check);
-        check.type = 'button';
-        check.addEventListener('click', () => void send(ctx, T, 'check'), { signal: ctx.signal });
-        row.append(check);
-      } else {
-        const call = el('button', 'primary', he.playerAllIn ? `${T.holdem.call(Math.min(toCall, myAvail))} · ${T.holdem.allin}` : T.holdem.call(toCall));
+      const check = el('button', 'primary', T.holdem.check);
+      check.type = 'button';
+      check.disabled = toCall > 0;
+      if (check.disabled) check.title = T.holdem.cannotCheckHint;
+      check.addEventListener('click', () => void send(ctx, T, 'check'), { signal: ctx.signal });
+      row.append(check);
+      if (toCall > 0) {
+        const call = el('button', 'primary', myAvail <= toCall ? `${T.holdem.call(myAvail)} · ${T.holdem.allin}` : T.holdem.call(toCall));
         call.type = 'button';
         call.addEventListener('click', () => void send(ctx, T, 'call'), { signal: ctx.signal });
         row.append(call);
       }
       wrap.append(row);
       // 下注/加注构建器:筹码累加或数字输入,目标额 = 本街投入到的总额;allinOnly 时锁定为全押额。
-      if (canFullRaise || allinOnly) {
-        ui.bet = canFullRaise ? Math.min(Math.max(ui.bet, minTo), maxTo) : maxTo;
+      if (allinOnly) {
+        const shove = el('button', 'primary', T.holdem.allinOnlyHint(allinTarget));
+        shove.type = 'button';
+        shove.addEventListener('click', () => void send(ctx, T, isBet ? 'bet' : 'raise', { amount: allinTarget }), { signal: ctx.signal });
+        row.append(shove);
+      } else if (!canFullRaise) {
+        wrap.append(el('div', 'casino-idle', he.aiAllIn ? T.holdem.facingAllInHint : T.holdem.capClosedHint));
+      }
+      if (canFullRaise) {
+        ui.bet = Math.min(Math.max(ui.bet, minTo), maxTo);
         const build = el('div', 'betbuild');
         const wordLabel = el('span', 'casino-idle', isBet ? T.holdem.betWord : T.holdem.raiseWord);
         const input = document.createElement('input');
@@ -1459,7 +1473,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
           chip.addEventListener('click', () => add(n), { signal: ctx.signal });
           build.append(chip);
         }
-        const allin = el('div', 'chip chip-gold', T.holdem.allin);
+        const allin = el('div', 'chip chip-gold', maxTo === allinTarget ? T.holdem.allin : T.holdem.maxTarget);
         allin.addEventListener('click', () => {
           ui.bet = maxTo;
           sync();
@@ -1480,7 +1494,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       wait.append(el('span', 'banner-text', T.holdem.dealing));
       bannerBox.append(wait);
     } else if (he.toAct === 'ai' && !he.winner) {
-      const toCallAi = Math.max(0, he.currentBet - he.aiCommitted);
+      const toCallAi = Math.max(0, he.currentBet - he.aiStreet);
       const wait = el('div', 'banner wait');
       wait.append(el('span', 'banner-text', T.holdem.aiThinkingTurn(toCallAi)));
       const nudge = el('button', undefined, T.nudge);

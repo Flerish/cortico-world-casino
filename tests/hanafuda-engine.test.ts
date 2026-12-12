@@ -110,7 +110,7 @@ describe('花札:本地回归', () => {
     }
   });
 
-  it('从真实发牌一直继续，手牌先耗尽也能推进至流局且只结算一次', async () => {
+  it('从真实发牌一直继续，16 次出牌后流局且山札剩 8 张', async () => {
     let seed = 1;
     const rng = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
     const { world } = await setupWorld(rng, { hanafudaRounds: 1 });
@@ -131,8 +131,9 @@ describe('花札:本地回归', () => {
           await invoke('table', 'action', [{ action: actions[action], index: 0 }]);
         }
       }
-      expect(plays).toBeGreaterThan(16);
-      expect(h).toMatchObject({ matchOver: true, finalWinner: 'draw', deck: [], aiHand: [], playerHand: [], history: [{ round: 1, winner: 'draw' }] });
+      expect(plays).toBe(16);
+      expect(h.deck).toHaveLength(8);
+      expect(h).toMatchObject({ matchOver: true, finalWinner: 'draw', aiHand: [], playerHand: [], history: [{ round: 1, winner: 'draw' }] });
     } finally {
       await world.stop();
     }
@@ -366,6 +367,40 @@ describe('花札:整场与挂起', () => {
     expect(snapResume.game).toBe('hanafuda');
     expect(snapResume.turnOwner).toBe('ai'); // 玩家打完并 pick 完,轮到 AI
     await world.stop();
+  });
+
+  it('新一局发牌即清掉上一局最后翻出的山札(不等第一次翻牌)', async () => {
+    const { world } = await setupWorld(zeroRng);
+    try {
+      const h = hanafudaOf(world);
+      h.playerHand = [c(1, 'K')];
+      h.aiHand = [c(2, 'K')];
+      h.field = [];
+      h.deck = [c(3, 'K')];
+      // 玩家打完翻出山札 → 留下 lastReveal；AI 打完 → 双方空手 → 流局 → 发第 2 局。
+      const first = (await world.webUi().invoke!('table', 'action', [{ action: 'hanafudaPlay', index: 0 }])) as Record<string, unknown>;
+      expect(first.hanafudaLastReveal).toMatchObject({ card: { r: 3, s: 2, id: 0 }, round: 1 });
+      await aiAct(world, { action: 'play', index: 0 });
+      const snap = await snapOf(world);
+      expect(h.round).toBe(2);
+      expect(snap.hanafudaLastReveal).toBeUndefined();
+      expect(h.lastReveal).toBeUndefined();
+    } finally { await world.stop(); }
+  });
+
+  it('放弃游戏:归档挂起的那一场并清掉存档槽,不再被迫重开', async () => {
+    const { world } = await setupWorld(zeroRng);
+    try {
+      await world.webUi().invoke!('table', 'action', [{ action: 'leave' }]);
+      const st = (world as unknown as { state: TableState }).state;
+      expect(st.hanafuda).not.toBeNull();
+      const snap = (await world.webUi().invoke!('table', 'action', [{ action: 'abandon', game: 'hanafuda' }])) as Record<string, unknown>;
+      expect(snap.game).toBeNull();
+      expect(st.hanafuda).toBeNull();
+      expect((snap.pausedGames as string[]).includes('hanafuda')).toBe(false);
+      // 归档后不能再放弃同一场。
+      await expect(world.webUi().invoke!('table', 'action', [{ action: 'abandon', game: 'hanafuda' }])).rejects.toThrow();
+    } finally { await world.stop(); }
   });
 });
 

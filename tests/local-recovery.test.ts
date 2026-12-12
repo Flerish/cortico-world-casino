@@ -102,17 +102,18 @@ it('花札挂起的二选一按唯一牌号移除已选牌，另一张原样留�
   expect(saved().hanafuda).toMatchObject({ field: [unrelated, keep], pickOwner: null, playerCollect: { kasu: [chosen], light: [pending] } });
 });
 
-it.each(['ai', 'player'] as const)('恢复花札空手旧档：%s 只从山札补一次，重启不重复补', async (turnOwner) => {
+it.each(['ai', 'player'] as const)('恢复花札空手旧档：%s 跳过出牌，不从山札补牌', async (turnOwner) => {
   const table = newTable(chips);
   table.game = table.seatsOwner = 'hanafuda';
   const h = table.hanafuda = newHanafudaState(turnOwner);
   const card = { rank: 2, suit: 2, id: 0 };
   const remaining = { rank: 3, suit: 2, id: 0 };
-  Object.assign(h, { round: 1, phase: 'playHand', turnOwner, deck: [remaining, card] });
+  const other = turnOwner === 'ai' ? 'player' : 'ai';
+  Object.assign(h, { round: 1, phase: 'playHand', turnOwner, deck: [remaining], [other === 'ai' ? 'aiHand' : 'playerHand']: [card] });
   saveTable(ctx.dataDir, table);
   await start();
   const first = saved();
-  expect(first.hanafuda).toMatchObject({ phase: 'playHand', turnOwner, deck: [remaining], [turnOwner === 'ai' ? 'aiHand' : 'playerHand']: [card], history: [] });
+  expect(first.hanafuda).toMatchObject({ phase: 'playHand', turnOwner: other, deck: [remaining], [turnOwner === 'ai' ? 'aiHand' : 'playerHand']: [], history: [] });
   await start();
   expect(saved()).toEqual(first);
 });
