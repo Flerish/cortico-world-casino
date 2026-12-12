@@ -288,6 +288,9 @@ export class RemoteHoldem {
       `oppChips=${st.seats.bank.chips}`,
       `myCommitted=${st.seats.player.committed}`,
       `oppCommitted=${st.seats.bank.committed}`,
+      // 本街投入(不含前几街):客座端要用它把 toCall 还原成"本街注额",否则最小加注/全押目标偏低。
+      `myStreet=${st.seats.player.street}`,
+      `oppStreet=${st.seats.bank.street}`,
       `myFolded=${st.seats.player.folded}`,
       `oppFolded=${st.seats.bank.folded}`,
       `myAllIn=${st.seats.player.allIn}`,

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 
 import { RemoteBlackjack } from '../src/remote-blackjack.ts';
 import { RemoteHoldem } from '../src/remote-holdem.ts';
+import { formatCard } from '../src/cards.ts';
 import { CasinoWorld } from '../src/world.ts';
 import { CASINO } from '../src/definition.ts';
 import { fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
@@ -108,7 +109,7 @@ describe('联机 21 点:按庄/闲身份看牌', () => {
     expect(snap.hands[0].cards).toEqual(['♥10', '♠10']); // 自己的暗牌自己是知道的
     expect(snap.dealerCards).toEqual(['♦10']); // 庄家只有明牌
     expect(snap.dealerTotal).toBeNull(); // 暗牌点数不泄
-    expect(snap.holeCount).toBe(0);
+    expect(snap.holeCount).toBe(1); // 面板要按张数画出那张盖着的暗牌(修前恒 0,庄家席只显示一张牌)
     await world.stop();
   });
 
@@ -123,6 +124,7 @@ describe('联机 21 点:按庄/闲身份看牌', () => {
     expect(snap.lastResult.dealer).toBe('player'); // 本机坐庄
     expect(snap.lastResult.delta).toBe(10); // 闲家(对端)赢 10
     expect(snap.lastResult.dealerCards).toEqual(['♣7', '♠10']); // 结算后庄家牌全亮
+    expect(snap.lastResult.hands[0].cards).toEqual(['♦10', '♥10']); // 横幅"闲家牌 vs 庄家牌"两段都要有牌(修前闲家段是空)
     await world.stop();
   });
 });
@@ -169,6 +171,72 @@ describe('联机德州:按身份看牌', () => {
     expect(snap.toAct).toBe(st.turn === 'bank' ? 'player' : 'ai'); // 本机=bank
     expect(snap.button).toBe((hd as unknown as { state: { button: string } }).state.button === 'bank' ? 'player' : 'ai');
     expect(snap.player.chips).toBe(500);
+    await world.stop();
+  });
+
+  it('本机是闲家:本街已投 + 欠注还原成"本街注额",最小加注目标不再偏低', async () => {
+    const world = await makeWorld(scratchDir);
+    setSession(world, baseSession('holdem', {
+      bank: PEER,
+      lastState: {
+        turn: 'you', street: 'turn', pot: '300', toCall: '20', minRaise: '40',
+        myChips: '700', oppChips: '700', myCommitted: '120', oppCommitted: '140',
+        myStreet: '100', oppStreet: '120',
+        hole: 'A♠,K♥', board: '2♣,7♦,9♠,J♥', button: 'player',
+      },
+    }));
+    const snap = view(world);
+    // 本街注额 = 已投 100 + 欠 20 = 120;面板 toCall = 120 - 100 = 20,最小加注到 = 120 + 40 = 160。
+    expect(snap.currentBet).toBe(120);
+    expect(snap.playerStreet).toBe(100);
+    expect(snap.aiStreet).toBe(120);
+    expect(snap.currentBet - snap.playerStreet).toBe(20); // 要跟 20
+    expect(snap.currentBet + snap.minRaise).toBe(160); // 最小加注到 160(修前按 20 起算只得 60)
+    await world.stop();
+  });
+
+  it('本机是闲家:结算到达后庄家底牌亮出,此前只有张数', async () => {
+    const world = await makeWorld(scratchDir);
+    const base = baseSession('holdem', {
+      bank: PEER,
+      lastState: {
+        turn: 'bank', street: 'river', pot: '400', toCall: '0', minRaise: '40',
+        myChips: '600', oppChips: '600', myCommitted: '200', oppCommitted: '200',
+        myStreet: '0', oppStreet: '0', hole: 'A♠,K♥', board: '2♣,7♦,9♠,J♥,3♣', button: 'player',
+      },
+    });
+    setSession(world, base);
+    expect(view(world).aiCards).toBeNull(); // 摊牌前只见张数
+    setSession(world, { ...base, lastSettle: { result: 'bank', dealer: 'Q♦,Q♠', board: '2♣,7♦,9♠,J♥,3♣' } });
+    const snap = view(world);
+    expect(snap.revealHole).toBe(true);
+    expect(snap.aiCards).toEqual(['Q♦', 'Q♠']); // 结算后庄家底牌公开
+    await world.stop();
+  });
+
+  it('庄家端(本机)的回合提示取本机视角:底牌是自己的,筹码与需跟按庄家侧算', async () => {
+    const world = await makeWorld(scratchDir);
+    const hd = new RemoteHoldem({ bigBlind: 10, bankChips: 500, playerChips: 300, rng: () => 0 });
+    hd.startHand();
+    const session = baseSession('holdem', { bank: ME, engine: hd, chips: { [ME]: 500, [PEER]: 300 } });
+    setSession(world, session);
+    await (world as unknown as { afterHoldemAction: (s: unknown, e: unknown, at: string) => Promise<void> })
+      .afterHoldemAction(session, hd, new Date().toISOString());
+
+    const st = (hd as unknown as { state: { hole: { bank: unknown[]; player: unknown[] }; seats: { bank: { chips: number }; player: { chips: number } } } }).state;
+    const myHole = st.hole.bank.map((c) => formatCard(c as never)).join(',');
+    const peerHole = st.hole.player.map((c) => formatCard(c as never)).join(',');
+    expect(myHole).not.toBe(peerHole); // 两边底牌不同,才能区分视角
+
+    const saved = session.lastState as Record<string, string>;
+    expect(saved.hole).toBe(myHole); // 修前这里是对方底牌(泄露)
+    // 发客座的 state 仍是闲家视角,与庄家自己的提示不是同一份。
+    const guest = (world as unknown as { kvFromParts: (p: string[]) => Record<string, string> }).kvFromParts(hd.stateParts());
+    expect(guest.hole).toBe(peerHole);
+    expect(saved.hole).not.toBe(guest.hole);
+
+    expect(saved.myChips).toBe(String(st.seats.bank.chips));
+    expect(saved.oppChips).toBe(String(st.seats.player.chips));
     await world.stop();
   });
 });

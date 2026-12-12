@@ -183,6 +183,9 @@ function renderSpectate(card: HTMLElement, spec: Record<string, any>, T: PanelTe
 }
 
 async function send(ctx: WebUiPanelContext, T: PanelText, action: string, extra: Record<string, unknown> = {}): Promise<void> {
+  // 观战是只读视角:面板复用的是单机牌桌渲染,按钮也会照常画出来。
+  // 若不在这里拦住,点"下注/跟注/发牌"会把 action 发给本地牌桌(本地恰好开着同款游戏时等于串台操作)。
+  if (current?.spectate) return;
   try {
     const state = await ctx.invoke<Snapshot>('action', [{ action, ...extra }]);
     render(ctx, state);
@@ -550,7 +553,8 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
   const topbar = el('div', 'casino-topbar');
   const topbarLeft = el('div', 'topbar-left');
   // 对局进行中:左上角放返回键,弃掉当前局回大厅(未结算的手不涉及筹码变动)。
-  if (state.game !== null) {
+  // 观战是只读视角,不显示"返回"(退出走观战横幅的退出键),免得点了没反应。
+  if (state.game !== null && !state.spectate) {
     const backBtn = el('button', 'rules-btn', T.backBtn);
     backBtn.type = 'button';
     backBtn.addEventListener('click', () => void send(ctx, T, 'leave'), { signal: ctx.signal });
@@ -594,7 +598,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     // 观战横幅是持久元素:每次 1s 重渲染后重新贴回同一节点(退出按钮常驻可点,不随牌桌重建)。
     if (!spectateBarEl) {
       const bar = el('div', 'spectate-bar');
-      bar.append(el('span', 'spectate-title', T.online.spectateTitle + ' · ' + (state.game === 'blackjack' ? T.online.gameBlackjack : state.game === 'oldmaid' ? T.online.gameOldmaid : state.game === 'hanafuda' ? T.online.gameHanafuda : T.online.gameHoldem)));
+      bar.append(el('span', 'spectate-title', T.online.spectateTitle + ' · ' + (state.game === 'blackjack' ? T.online.gameBlackjack : state.game === 'oldmaid' ? T.online.gameOldmaid : state.game === 'hanafuda' ? T.online.gameHanafuda : T.online.gameHoldem) + ' · ' + T.online.spectateReadOnly));
       const exit = el('button', 'online-stop', T.online.spectateExit);
       exit.type = 'button';
       exit.addEventListener('click', () => {

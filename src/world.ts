@@ -1195,9 +1195,11 @@ export class CasinoWorld implements World {
   /** 德州:任一侧动作落定后的统一推进(发 state / 结算 / 提示庄家继续行动)。 */
   private async afterHoldemAction(session: OnlineSessionShape, engine: RemoteHoldem, at: string): Promise<void> {
     if (engine.phase === 'done') { await this.bankFinishHand(session, engine, at); return; }
-    session.lastState = this.kvFromParts(engine.stateParts());
+    // 发给对端的 state 必须用闲家视角(客座按它渲染自己的牌);本机(庄家)自己的提示另取 bankStateParts,
+    // 否则"你的底牌"里装的是对方底牌、myChips/oppChips 与需跟金额全部对调(观战视角错位)。
     await this.onlineSend(session.peer, onlineLine('state', engine.stateParts())).catch((e) => { this.recordOnlineSendFailure(session, e); });
     if (!this.sessionLive(session)) return;
+    session.lastState = this.kvFromParts(engine.bankStateParts());
     if (engine.phase === 'bank') {
       const toCall = Math.max(0, Number(session.lastState.toCall ?? 0));
       const minR = session.lastState.minRaise ?? '?';
@@ -2127,6 +2129,9 @@ export class CasinoWorld implements World {
         // 席位约定(与其余三个游戏一致):'player' 位 = 本机,'ai' 位 = 远程对手。
         // aiRole 表示"庄家在哪一位":本机坐庄 → 'player',对方坐庄 → 'ai'。
         const aiRole = iAmBank ? 'player' : 'ai';
+        // 结算消息到达后庄家底牌摊牌公开(settleParts 的 dealer);此前只该有"一张明牌 + 一张暗牌"。
+        const settledDealer = settleKv.dealer && settleKv.dealer !== 'none' ? String(settleKv.dealer).split(',') : null;
+        const settledDealerTotal = settledDealer ? handValue(parseCardList(settledDealer.join(','))).total : null;
         return { state: 'active', snapshot: {
           ...base,
           game: 'blackjack',
@@ -2135,15 +2140,15 @@ export class CasinoWorld implements World {
           aiRole,
           bet: Number(kv.bet ?? 0),
           insurance: 0,
-          holeRevealed: false,
+          holeRevealed: Boolean(settledDealer),
           dealerActing: false,
           hands: [{ cards: kv.cards && kv.cards !== 'none' ? kv.cards.split(',') : [], total: kv.total ? Number(kv.total) : null, bet: Number(kv.bet ?? 0), doubled: false, outcome: outcomeKv, active: kv.turn === 'you' }],
           activeHand: 0,
-          dealerCards: kv.up && kv.up !== 'none' ? [kv.up] : (settleKv.dealer && settleKv.dealer !== 'none' ? settleKv.dealer.split(',') : []),
-          dealerVisibleTotal: kv.dealerUp ? Number(kv.dealerUp) : null,
-          dealerTotal: null,
-          holeCount: 0,
-          lastResult: settleKv.result ? { dealer: aiRole === 'ai' ? 'ai' : 'player', round: session.handsTotal, bet: Number(kv.bet ?? 0), hands: [{ cards: [], bet: Number(kv.bet ?? 0), outcome: outcomeKv }], dealerCards: settleKv.dealer && settleKv.dealer !== 'none' ? settleKv.dealer.split(',') : [], insurance: 0, insuranceWon: false, delta: Number(settleKv.delta ?? 0), surrendered: false, at: nowIso(this.opts.timezone) } : null,
+          dealerCards: settledDealer ?? (kv.up && kv.up !== 'none' ? [kv.up] : []),
+          dealerVisibleTotal: kv.dealerUp ? Number(kv.dealerUp) : settledDealerTotal,
+          dealerTotal: settledDealerTotal,
+          holeCount: settledDealer ? 0 : (kv.up && kv.up !== 'none' ? 1 : 0),
+          lastResult: settleKv.result ? { dealer: aiRole === 'ai' ? 'ai' : 'player', round: session.handsTotal, bet: Number(kv.bet ?? 0), hands: [{ cards: kv.cards && kv.cards !== 'none' ? kv.cards.split(',') : [], bet: Number(kv.bet ?? 0), outcome: outcomeKv }], dealerCards: settleKv.dealer && settleKv.dealer !== 'none' ? settleKv.dealer.split(',') : [], insurance: 0, insuranceWon: false, delta: Number(settleKv.delta ?? 0), surrendered: false, at: nowIso(this.opts.timezone) } : null,
           history: [],
         } };
       }
@@ -2184,7 +2189,7 @@ export class CasinoWorld implements World {
           dealer: aiRole === 'ai' ? 'ai' : 'player',
           round: session.handsTotal,
           bet,
-          hands: [{ cards: [], bet, outcome }],
+          hands: [{ cards: playerCards.map((c) => formatCard(c)), bet, outcome }],
           // 结算即亮庄家牌,本机坐庄时这里就是自己的牌面(观战横幅"vs"段不空着)。
           dealerCards: dealerCards.map((c) => formatCard(c)),
           insurance: 0,
@@ -2205,6 +2210,8 @@ export class CasinoWorld implements World {
         // 客座端:无权威引擎,用缓存的 state kv 构建视角(自己的牌面可见,对方只有张数)。
         const kv = session.lastState ?? {};
         const own = kv.cards && kv.cards !== 'none' ? kv.cards.split(',') : [];
+        // 终局才亮鬼牌(settleParts 的 hidden);进行中任何一侧都看不到。
+        const settledHidden = session.lastSettle?.hidden && session.lastSettle.hidden !== 'none' ? String(session.lastSettle.hidden) : null;
         return { state: 'active', snapshot: {
           ...base,
           game: 'oldmaid',
@@ -2216,7 +2223,7 @@ export class CasinoWorld implements World {
           discardPairs: Number(kv.pairs ?? 0),
           lastDiscards: [],
           score: { ai: 0, player: 0 },
-          hiddenCard: null,
+          hiddenCard: settledHidden,
           oldmaidPlays: session.handsTotal,
           oldmaidHistory: [],
         } };
@@ -2291,6 +2298,13 @@ export class CasinoWorld implements World {
           playerScore: Number(kv.myScore ?? 0),
           matchScores: { ai: 0, player: 0 },
           pickOwner: kv.stage === 'pick' ? (kv.turn === 'you' ? 'player' : 'ai') : null,
+          // 二选一的候选牌(协议 pickCards,仅本方该选时才下发):面板据此高亮场上那两张。
+          // 协议只带花色+点数,id 恒 0 —— 与下方 fieldCards 的解析结果一致,key 能对上。
+          hanafudaPickKeys: (() => {
+            const raw = String(kv.pickCards ?? '');
+            if (!raw || raw === 'none') return [];
+            return parseCards(raw).map((c) => `${c.r}:${c.s}:${c.id}`);
+          })(),
           newYaku: (() => { const raw = String(kv.newYaku ?? ''); if (!raw || raw === 'none') return []; try { return decodeURIComponent(raw).split('·'); } catch { return raw.split('·'); } })(),
           hanafudaHistory: [],
         } };
@@ -2322,6 +2336,8 @@ export class CasinoWorld implements World {
         playerScore: st.bankScore,
         matchScores: { ai: 0, player: 0 },
         pickOwner: st.pickOwner ? (st.pickOwner === 'bank' ? 'player' : 'ai') : null,
+        // 本机(庄家)要选时也把候选牌给面板,观战视角能看到"这两张要选一",不再只高亮为空。
+        hanafudaPickKeys: st.pickOwner ? st.pickCards.map((c) => hanafudaCardKey(c)) : [],
         newYaku: st.newYaku,
         hanafudaHistory: [],
       } };
@@ -2332,6 +2348,12 @@ export class CasinoWorld implements World {
       // 客座端:无权威引擎,用缓存的 state kv 构建"闲家本人"视角——自己的底牌明牌,对方只见张数。
       const kv = session.lastState ?? {};
       const holeCards = kv.hole && kv.hole !== 'none' ? kv.hole.split(',') : [];
+      const myStreet = Number(kv.myStreet ?? 0);
+      const oppStreet = Number(kv.oppStreet ?? 0);
+      const toCall = Number(kv.toCall ?? 0);
+      // 结算已到:庄家底牌摊牌公开(settleParts 的 dealer),此前只有张数。
+      const settleDealer = String(session.lastSettle?.dealer ?? '');
+      const revealedHole = settleDealer && settleDealer !== 'none' ? settleDealer.split(',') : null;
       return { state: 'active', snapshot: {
         ...base,
         game: 'holdem',
@@ -2341,18 +2363,21 @@ export class CasinoWorld implements World {
         button: kv.button === 'player' ? 'player' : 'ai',
         toAct: kv.turn === 'you' ? 'player' : 'ai',
         winner: null,
-        revealHole: false,
+        revealHole: Boolean(revealedHole),
         byFold: false,
         blinds: { sb: Math.max(1, Math.floor(this.opts.cfg.holdemBlind / 2)), bb: this.opts.cfg.holdemBlind },
         streetCap: this.opts.cfg.maxBet,
-        // state 参数里只带"本街还需跟多少",换算成本街注额(本街已投按 0 起算),面板要跟金额才准。
-        currentBet: Number(kv.toCall ?? 0),
+        // state 参数只带"本街还需跟多少",面板按 currentBet - playerStreet 算要跟、按 currentBet + minRaise
+        // 算最小加注目标,所以这里必须还原成"本街注额"(本街已投 + 欠注),不能直接塞 toCall。
+        currentBet: myStreet + toCall,
         minRaise: Number(kv.minRaise ?? 0),
         pot: Number(kv.pot ?? 0),
         community: kv.board && kv.board !== 'none' ? kv.board.split(',') : [],
         playerCards: holeCards,
-        aiCards: null,
-        aiHoleCount: kv.street && kv.street !== 'idle' ? 2 : 0,
+        aiCards: revealedHole,
+        aiHoleCount: revealedHole ? 0 : (kv.street && kv.street !== 'idle' ? 2 : 0),
+        playerStreet: myStreet,
+        aiStreet: oppStreet,
         playerCommitted: Number(kv.myCommitted ?? 0),
         aiCommitted: Number(kv.oppCommitted ?? 0),
         playerFolded: kv.myFolded === 'true',
