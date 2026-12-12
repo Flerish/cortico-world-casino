@@ -129,6 +129,8 @@ export interface CasinoWorldOptions {
   botDir: string;
   /** 可注入的随机源;测试用它定牌。缺省 Math.random。 */
   rng?: () => number;
+  /** 开局先手/庄位的随机源;缺省用 rng。测试可单独固定先后手。 */
+  firstMoverRng?: () => number;
   /** 可注入的星邮传输(测试替身);缺省用全局 fetch 直连服务器。 */
   starpostPost?: (url: string, body: unknown, headers?: Record<string, string>, timeoutMs?: number) => Promise<{ status: number; body: any }>;
   /** 可注入的联机引擎初始牌序(测试定牌)。 */
@@ -1462,11 +1464,13 @@ export class CasinoWorld implements World {
       usesTableSeats: true,
       prepareStart: (arg, mt) => {
         const dealer = String(arg.dealer ?? '');
-        if (dealer !== 'ai' && dealer !== 'player') throw new Error(mt.errNewgameDealerArg);
+        if (dealer !== 'ai' && dealer !== 'player' && dealer !== 'random') throw new Error(mt.errNewgameDealerArg);
         return () => {
           const state = this.state!;
           state.game = 'blackjack';
-          state.blackjack = newBlackjackState(dealer === 'ai' ? 'dealer' : 'player');
+          // 「随机」由引擎掷币:面板与 AI 都不必自己猜。
+          const aiDealer = dealer === 'random' ? this.coinFlip() === 'ai' : dealer === 'ai';
+          state.blackjack = newBlackjackState(aiDealer ? 'dealer' : 'player');
           this.save();
           this.broadcast();
           if (state.blackjack.aiRole === 'player') this.notifyBettingTurn();
@@ -1503,7 +1507,18 @@ export class CasinoWorld implements World {
       slot: 'holdem',
       archiveName: 'Texas Hold\'em',
       usesTableSeats: true,
-      prepareStart: () => () => this.startHoldem(),
+      prepareStart: (arg, mt) => {
+        // 手数上限:留空 = 不限;填了就必须是 1–999 的整数。
+        const raw = arg.handLimit;
+        let limit: number | undefined;
+        if (raw !== undefined && raw !== null && raw !== '') {
+          const n = Number(raw);
+          if (!Number.isInteger(n) || n < 1 || n > 999) throw new Error(mt.holdemBadHandLimit);
+          limit = n;
+        }
+        return () => this.startHoldem(limit);
+      },
+      canResume: ({ holdem: h }) => !h?.matchOver,
       resume: ({ holdem: h }) => {
         if (!h) return;
         if (h.phase === 'runout') return this.holdemRunout();
@@ -1519,8 +1534,7 @@ export class CasinoWorld implements World {
       },
       rounds: ({ holdem: h }) => h ? Math.max(0, h.round - Number(h.phase !== 'idle')) : 0,
     },
-    hanafuda: {
-      slot: 'hanafuda',
+    hanafuda: {      slot: 'hanafuda',
       archiveName: 'Hanafuda',
       usesTableSeats: true,
       prepareStart: () => () => this.startHanafuda(),
@@ -2965,7 +2979,13 @@ export class CasinoWorld implements World {
 
   // ---------------------------------------------------------------- 抽鬼牌对局
 
-  /** 开一局抽鬼牌:53 张轮流发完,双方自动弃初始对子,玩家先抽。 */
+  /** 开局随机先手/庄位(50/50)。随机源单独可注入,测试可固定先后手而不动洗牌。 */
+  private coinFlip(): 'ai' | 'player' {
+    const rng = this.opts.firstMoverRng ?? this.opts.rng ?? Math.random;
+    return rng() < 0.5 ? 'ai' : 'player';
+  }
+
+  /** 开一局抽鬼牌:53 张轮流发完,双方自动弃初始对子,先手随机。 */
   private startOldMaid(keepScore = false): void {
     const state = this.state!;
     const prev = keepScore ? state.oldmaid : null;
@@ -3010,9 +3030,10 @@ export class CasinoWorld implements World {
       this.endOldMaid('player');
       return;
     }
-    om.turnOwner = 'player';
+    om.turnOwner = this.coinFlip();
     this.save();
     this.broadcast();
+    if (om.turnOwner === 'ai') this.notifyOldMaidTurn();
   }
 
   /** 从对方手中抽一张给抽牌者;index 缺省时随机(随机范围受 rng 约束,便于测试)。成对自动弃入弃牌堆。 */
@@ -3183,11 +3204,12 @@ export class CasinoWorld implements World {
     ];
   }
 
-  /** 开一局德州(面板选卡):第一手庄位在{{owner}}那边,之后每手轮换;等主人点「发下一手」。 */
-  private startHoldem(): void {
+  /** 开一场德州(面板选卡):首手庄位随机,之后每手轮换;等主人点「发下一手」。 */
+  private startHoldem(handLimit?: number): void {
     const state = this.state!;
     state.game = 'holdem';
-    state.holdem = newHoldemState('player');
+    state.holdem = newHoldemState(this.coinFlip());
+    if (handLimit) state.holdem.handLimit = handLimit;
     this.save();
     this.broadcast();
   }
@@ -3197,6 +3219,9 @@ export class CasinoWorld implements World {
     const mt = this.mt();
     const state = this.state!;
     const h = state.holdem!;
+    if (h.matchOver || (h.handLimit && h.round >= h.handLimit)) {
+      throw new Error(mt.holdemMatchOver(h.handLimit ?? h.round, state.ai.chips, state.player.chips));
+    }
     const { sb, bb } = this.holdemBlinds();
     h.round++;
     h.community = [];
@@ -3595,6 +3620,22 @@ export class CasinoWorld implements World {
       senderKey: this.id,
       text: line,
     }, { trigger: 'flush' });
+    // 打满开局设定的手数:本场到此结束,不再发下一手。
+    if (h.handLimit && h.round >= h.handLimit) {
+      h.matchOver = true;
+      this.save();
+      this.broadcast();
+      const finalLine = mt.holdemMatchOver(h.round, state.ai.chips, state.player.chips);
+      void this.host?.pushEvent({
+        type: 'holdem.result',
+        ts: nowIso(this.opts.timezone),
+        source: this.id,
+        origin: 'internal',
+        senderKey: this.id,
+        text: finalLine,
+      }, { trigger: 'flush' });
+      return `${line}\n${finalLine}`;
+    }
     return line;
   }
 
@@ -3605,11 +3646,11 @@ export class CasinoWorld implements World {
     return this.opts.cfg.hanafudaNintendo ? YAKU_PRESET_NINTENDO : YAKU_PRESET_FUDAWIKI;
   }
 
-  /** 开一场花札:第一局玩家先手,之后每局轮换;选卡后直接发第一局。 */
+  /** 开一场花札:首局先手随机,之后每局轮换;选卡后直接发第一局。 */
   private startHanafuda(): void {
     const state = this.state!;
     state.game = 'hanafuda';
-    state.hanafuda = newHanafudaState('player');
+    state.hanafuda = newHanafudaState(this.coinFlip());
     this.dealHanafudaRound();
   }
 
@@ -3642,8 +3683,9 @@ export class CasinoWorld implements World {
     const state = this.state!;
     const h = state.hanafuda!;
     h.round++;
-    const first: 'ai' | 'player' = h.round % 2 === 1 ? 'player' : 'ai';
-    h.firstMover = first;
+    // firstMover 是开场随机定下的首局先手;之后每局与上一局轮换。
+    const base = h.firstMover;
+    const first: 'ai' | 'player' = h.round % 2 === 1 ? base : base === 'ai' ? 'player' : 'ai';
     h.turnOwner = first;
     h.aiCollect = { light: [], tane: [], tan: [], kasu: [] };
     h.playerCollect = { light: [], tane: [], tan: [], kasu: [] };

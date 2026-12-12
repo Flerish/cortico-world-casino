@@ -865,10 +865,46 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     const lobbyEntries: Array<{ el: HTMLElement; kw: string[] }> = [];
     const paused = state.pausedGames ?? [];
 
+    /** 德州开局前问手数上限:留空 = 不限。确认后才真正开新局。 */
+    function askHoldemLimit(): void {
+      const overlay = el('div', 'rules-overlay');
+      const card = el('div', 'rules-card');
+      card.append(el('h4', undefined, `${T.gamePicker.holdemTitle} · ${T.gamePicker.holdemLimitTitle}`));
+      card.append(el('p', undefined, T.gamePicker.holdemLimitText));
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.inputMode = 'numeric';
+      input.className = 'betinput';
+      input.placeholder = T.gamePicker.holdemLimitPlaceholder;
+      const row = el('div', 'btnrow');
+      const go = el('button', 'primary', T.gamePicker.holdemLimitStart);
+      go.type = 'button';
+      const cancel = el('button', undefined, T.gamePicker.resumeCancel);
+      cancel.type = 'button';
+      const close = (): void => { if (current) render(ctx, current); };
+      const start = (): void => {
+        const digits = input.value.replace(/\D+/g, '');
+        void send(ctx, T, 'newgame', digits ? { game: 'holdem', handLimit: Number(digits) } : { game: 'holdem' });
+      };
+      go.addEventListener('click', start, { signal: ctx.signal });
+      cancel.addEventListener('click', close, { signal: ctx.signal });
+      input.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Enter') start(); }, { signal: ctx.signal });
+      row.append(go, cancel);
+      card.append(input, row);
+      overlay.append(card);
+      wrap.append(overlay);
+      bindEsc(close);
+    }
+
     /** 打开某游戏:有挂起的未完对局时先弹「继续/重新开始」确认框,否则直接开局。 */
-    function openGame(game: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb', dealer?: 'ai' | 'player'): void {
-      if (!paused.includes(game)) {
+    function openGame(game: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb', dealer?: 'ai' | 'player' | 'random'): void {
+      // 德州新开一场要先定手数上限(留空 = 不限)。
+      const startNew = (): void => {
+        if (game === 'holdem') { askHoldemLimit(); return; }
         void send(ctx, T, 'newgame', dealer ? { game, dealer } : { game });
+      };
+      if (!paused.includes(game)) {
+        startNew();
         return;
       }
       const title = game === 'blackjack' ? T.gamePicker.blackjackTitle
@@ -885,7 +921,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       cont.addEventListener('click', () => void send(ctx, T, 'resume', { game }), { signal: ctx.signal });
       const restart = el('button', undefined, T.gamePicker.resumeRestart);
       restart.type = 'button';
-      restart.addEventListener('click', () => void send(ctx, T, 'newgame', dealer ? { game, dealer } : { game }), { signal: ctx.signal });
+      restart.addEventListener('click', () => { overlay.remove(); startNew(); }, { signal: ctx.signal });
       const cancel = el('button', undefined, T.gamePicker.resumeCancel);
       cancel.type = 'button';
       cancel.addEventListener('click', () => { if (current) render(ctx, current); }, { signal: ctx.signal });
@@ -918,7 +954,10 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     const bjMe = el('button', undefined, T.gamePicker.blackjackMe);
     bjMe.type = 'button';
     bjMe.addEventListener('click', () => openGame('blackjack', 'player'), { signal: ctx.signal });
-    bjBtns.append(bjAI, bjMe);
+    const bjRandom = el('button', undefined, T.gamePicker.blackjackRandom);
+    bjRandom.type = 'button';
+    bjRandom.addEventListener('click', () => openGame('blackjack', 'random'), { signal: ctx.signal });
+    bjBtns.append(bjAI, bjMe, bjRandom);
     bjInfo.append(bjBtns);
     bjCard.append(bjInfo);
     list.append(bjCard);
@@ -1289,6 +1328,8 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       playerStreet: state.playerStreet ?? 0,
       aiStreet: state.aiStreet ?? 0,
       potUncalled: state.potUncalled ?? 0,
+      handLimit: state.handLimit ?? null,
+      matchOver: state.matchOver ?? false,
       aiFolded: state.aiFolded ?? false,
       aiAllIn: state.aiAllIn ?? false,
       playerAllIn: state.playerAllIn ?? false,
@@ -1330,6 +1371,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       el('span', 'info-pill', T.holdem.blindsLabel(he.blinds.sb, he.blinds.bb)),
       el('span', 'info-pill', T.holdem.capIs(he.streetCap)),
     );
+    if (he.handLimit) badgeRow.append(el('span', 'info-pill', T.holdem.handLimitIs(he.handLimit)));
     potInner.append(badgeRow);
     const potNumRow = el('div', undefined, `${T.holdem.potLabel} `);
     potNumRow.append(el('span', 'pot-num', String(he.pot)));
@@ -1383,7 +1425,15 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     }
 
     const myTurn = he.toAct === 'player' && !he.winner && he.phase !== 'runout' && he.phase !== 'idle';
-    if (he.phase === 'idle') {
+    if (he.matchOver) {
+      // 打满手数上限:本场结束,给出总结果,不再发下一手。
+      const mine = state.player.chips;
+      const theirs = state.ai.chips;
+      const banner = el('div', `banner ${mine > theirs ? 'win' : mine < theirs ? 'lose' : 'push'}`);
+      banner.append(outcomePill(T, mine > theirs ? 'win' : mine < theirs ? 'lose' : 'push'),
+        el('span', 'banner-text', T.holdem.matchOverBanner(he.round, mine, theirs)));
+      bannerBox.append(banner);
+    } else if (he.phase === 'idle') {
       if (!he.winner && he.round === 0) {
         const wait = el('div', 'banner wait');
         wait.append(el('span', 'banner-text', T.holdem.dealFirst));

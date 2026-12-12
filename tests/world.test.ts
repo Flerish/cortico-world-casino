@@ -98,7 +98,7 @@ function worldWith(rng?: () => number, cfgPatch: Partial<typeof CASINO_DEFAULTS>
   const ctx = fakeWorldContext(CASINO, { scratchDir });
   // 测试不要发牌停顿;单独测节奏时在 cfgPatch 里覆盖。
   Object.assign(ctx.cfg, { dealDelayMs: 0, ...cfgPatch });
-  return new CasinoWorld({ cfg: ctx.cfg, timezone: 'Asia/Shanghai', dataDir: ctx.dataDir, botDir: ctx.botDir, rng });
+  return new CasinoWorld({ cfg: ctx.cfg, timezone: 'Asia/Shanghai', dataDir: ctx.dataDir, botDir: ctx.botDir, rng, firstMoverRng: () => 0.9 });
 }
 
 async function tool(world: CasinoWorld, name: string, args: Record<string, unknown>): Promise<string> {
@@ -1006,5 +1006,107 @@ describe('Casino World(21 点 + 抽鬼牌)', () => {
     await busy.start(busyHost);
     expect(busyHost.events.some((e) => e.type === 'casino.invite')).toBe(false);
     await busy.stop();
+  });
+});
+
+describe('开局随机先后手 / 德州手数上限', () => {
+  /** 单独注入先后手随机源;洗牌源可另给(zeroRng 的抽鬼牌发牌会当场分出胜负)。 */
+  function worldWithFirst(firstMoverRng: () => number, rng: () => number = zeroRng, dir = scratchDir): CasinoWorld {
+    const ctx = fakeWorldContext(CASINO, { scratchDir: dir });
+    Object.assign(ctx.cfg, { dealDelayMs: 0 });
+    return new CasinoWorld({ cfg: ctx.cfg, timezone: 'Asia/Shanghai', dataDir: ctx.dataDir, botDir: ctx.botDir, rng, firstMoverRng });
+  }
+
+  /** 可预测但不极端的洗牌源(避免 zeroRng 的固定牌序)。 */
+  function seededRng(): () => number {
+    let seed = 7;
+    return () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+  }
+
+  it('抽鬼牌:先手由随机源决定,AI 先手时发通知而不是固定玩家先抽', async () => {
+    const world = worldWithFirst(() => 0.1, seededRng());
+    const host = new FakeHost();
+    await world.start(host);
+    const snap = await act(world, 'newgame', { game: 'oldmaid' });
+    expect(snap.winner).toBeNull();
+    expect(snap.turnOwner).toBe('ai');
+    expect(host.events.some((e) => e.type === 'oldmaid.turn')).toBe(true);
+    await expect(act(world, 'draw', { index: 0 })).rejects.toThrow();
+    await world.stop();
+  });
+
+  it('德州:首手庄位随机,之后每手轮换', async () => {
+    const world = worldWithFirst(() => 0.1);
+    await world.start(new FakeHost());
+    await act(world, 'newgame', { game: 'holdem' });
+    const first = await act(world, 'deal');
+    expect(first.button).toBe('ai');
+    expect(first.toAct).toBe('ai');
+    await tool(world, 'holdem_act', { action: 'fold' });
+    expect((await omState(world)).button).toBe('player'); // 下一手轮换
+    await world.stop();
+  });
+
+  it('花札:首局先手随机,之后每局轮换', async () => {
+    const world = worldWithFirst(() => 0.1);
+    await world.start(new FakeHost());
+    const first = await act(world, 'newgame', { game: 'hanafuda' });
+    expect(first.turnOwner).toBe('ai');
+    const h = (world as unknown as { state: TableState }).state.hanafuda!;
+    h.playerHand = [{ rank: 1, suit: 2, id: 0 }];
+    h.aiHand = [{ rank: 2, suit: 2, id: 0 }];
+    h.field = [];
+    h.deck = [];
+    await tool(world, 'hanafuda_act', { action: 'play', index: 0 });
+    await act(world, 'hanafudaPlay', { index: 0 });
+    expect(h.round).toBe(2);
+    expect(h.turnOwner).toBe('player');
+    await world.stop();
+  });
+
+  it('21 点:选「随机坐庄」由引擎掷币决定庄家', async () => {
+    const aiDealer = worldWithFirst(() => 0.1, zeroRng, mkdtempSync(join(tmpdir(), 'casino-bj-ai-')));
+    await aiDealer.start(new FakeHost());
+    expect((await act(aiDealer, 'newgame', { game: 'blackjack', dealer: 'random' })).aiRole).toBe('dealer');
+    await aiDealer.stop();
+
+    const meDealer = worldWithFirst(() => 0.9, zeroRng, mkdtempSync(join(tmpdir(), 'casino-bj-me-')));
+    await meDealer.start(new FakeHost());
+    expect((await act(meDealer, 'newgame', { game: 'blackjack', dealer: 'random' })).aiRole).toBe('player');
+    await meDealer.stop();
+  });
+
+  it('德州手数上限:打满即结束本场,不能再发下一手', async () => {
+    const world = worldWithFirst(() => 0.9);
+    await world.start(new FakeHost());
+    const lobby = await act(world, 'newgame', { game: 'holdem', handLimit: 2 });
+    expect(lobby.handLimit).toBe(2);
+    await act(world, 'deal');
+    const afterFirst = await act(world, 'fold'); // 第 1 手:玩家是庄位,先行动
+    expect(afterFirst.matchOver).toBe(false);
+    await act(world, 'deal');
+    await tool(world, 'holdem_act', { action: 'fold' }); // 第 2 手:AI 是庄位,先行动
+    const afterSecond = await omState(world);
+    expect(afterSecond.round).toBe(2);
+    expect(afterSecond.matchOver).toBe(true);
+    await expect(act(world, 'deal')).rejects.toThrow();
+    // 打满的场次不再算「可续局」:离开后再开同游戏会直接归档重开。
+    const lobby2 = await act(world, 'leave');
+    expect((lobby2.pausedGames as string[]).includes('holdem')).toBe(false);
+    await world.stop();
+  });
+
+  it('德州手数上限:留空 = 不限;非法值被拒且不动当前对局', async () => {
+    const world = worldWithFirst(() => 0.9);
+    await world.start(new FakeHost());
+    const lobby = await act(world, 'newgame', { game: 'holdem' });
+    expect(lobby.handLimit).toBeNull();
+    await act(world, 'deal');
+    expect((await act(world, 'fold')).matchOver).toBe(false);
+    await expect(act(world, 'newgame', { game: 'holdem', handLimit: 0 })).rejects.toThrow();
+    await expect(act(world, 'newgame', { game: 'holdem', handLimit: 'abc' })).rejects.toThrow();
+    await expect(act(world, 'newgame', { game: 'holdem', handLimit: 1000 })).rejects.toThrow();
+    expect((await omState(world)).game).toBe('holdem');
+    await world.stop();
   });
 });

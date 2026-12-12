@@ -249,6 +249,9 @@ const zh = {
   holdemResultShowdown: (round: number, yourMade: string, ownerMade: string, board: string, winnerLabel: string, pot: number, delta: string, aiChips: number, ownerChips: number) =>
     `第 ${round} 手摊牌:你 ${yourMade},{{owner}} ${ownerMade};牌面 ${board}。${winnerLabel}底池 ${pot}(${delta})。筹码:你 ${aiChips} — {{owner}} ${ownerChips}。`,
   holdemYouWinPot: '你赢下',
+  holdemBadHandLimit: '手数上限要填 1–999 的整数;留空 = 不限。',
+  holdemMatchOver: (hands: number, aiChips: number, ownerChips: number) =>
+    `本场德州已打满 ${hands} 手,到此结束。筹码:你 ${aiChips} — {{owner}} ${ownerChips}。`,
   // 「你现在的牌」:成牌与听牌由引擎识别(模型在 7 张里挑最强 5 张、数听牌张数容易出错)。
   holdemInsightMade: (name: string, playsBoard: boolean) => `你现在的成牌:${name}${playsBoard ? '(与公共牌相同,对手也有同样的牌)' : ''}。`,
   holdemInsightFlushDraw: (outs: number) => `同花听牌:再来一张同花色就成同花(还有约 ${outs} 张能成)。`,
@@ -275,7 +278,7 @@ const zh = {
   // ── 面板动作错误(部署语言) ──
   handNotFinished: '这一手还没打完。',
   matchResetDealerPlaying: '庄家正在按规则打牌,等这一手结算完再归档重开。',
-  errNewgameDealerArg: '庄家要写 ai 或 player。',
+  errNewgameDealerArg: '庄家要写 ai、player 或 random。',
   errAINotWaiting: '现在没有在等 AI。',
   casinoInvite: '月下牌桌空着呢。主动邀请{{owner}}来玩一局:在聊天里自然地提起牌桌,提议玩 21 点、抽鬼牌或德州扑克之一,说说你为什么想玩这个;可以顺带提一句目前的战绩(筹码或胜场)。别自作主张开局,主人答应后等他自己在面板上选游戏,或询问他想玩哪个再等他点头。一次就好,别反复催。',
   sessionArchived: (game: string, rounds: number, winnerLabel: string) => `主人在面板上选择不继续上一局,${game}的未完对局已作废归档(共 ${rounds} 手/局,按筹码算${winnerLabel});筹码不清零。这一局没什么好复盘的,主人重新开了新局。`,
@@ -558,6 +561,9 @@ const en: ModelText = {
   holdemResultShowdown: (round, yourMade, ownerMade, board, winnerLabel, pot, delta, aiChips, ownerChips) =>
     `Hand ${round} showdown: you hold ${yourMade}, {{owner}} ${ownerMade}; board ${board}. ${winnerLabel} the pot of ${pot} (${delta}). Chips: you ${aiChips} — {{owner}} ${ownerChips}.`,
   holdemYouWinPot: 'you take',
+  holdemBadHandLimit: 'The hand limit must be a whole number from 1 to 999; leave it empty for no limit.',
+  holdemMatchOver: (hands, aiChips, ownerChips) =>
+    `This Hold'em match has reached its ${hands}-hand limit and is over. Chips: you ${aiChips} — {{owner}} ${ownerChips}.`,
   holdemInsightMade: (name, playsBoard) => `Your current hand: ${name}${playsBoard ? ' (the same as the board - your opponent has it too)' : ''}.`,
   holdemInsightFlushDraw: (outs) => `Flush draw: one more card of that suit makes a flush (about ${outs} cards complete it).`,
   holdemInsightStraightDraw: (open, outs) => `${open ? 'Open-ended straight draw' : 'Inside straight draw'}: one more card makes a straight (about ${outs} cards complete it).`,
@@ -582,7 +588,7 @@ const en: ModelText = {
   matchResetBusy: 'The current hand is not finished; wait for the settlement before archiving.',
   handNotFinished: 'The current hand is not finished yet.',
   matchResetDealerPlaying: 'The dealer is playing by the rules; wait for the hand to settle before archiving.',
-  errNewgameDealerArg: 'The dealer must be ai or player.',
+  errNewgameDealerArg: 'The dealer must be ai, player or random.',
   errAINotWaiting: 'The AI is not waiting for anything right now.',
   casinoInvite: 'The card table sits empty. Proactively invite {{owner}} for a game: bring it up naturally in chat, suggest one of blackjack, Old Maid or Texas Hold\'em, and say why you feel like it; mentioning the current score (chips or wins) is a nice touch. Do not start the game yourself — once they agree, wait for them to pick on the panel, or ask which one they want and wait for a yes. Ask once; do not nag.',
   sessionArchived: (game, rounds, winnerLabel) => `The owner chose not to continue; the unfinished ${game} was voided and archived (${rounds} hand(s)/game(s), by chips ${winnerLabel}); chips were not reset. Nothing to review there — they started a fresh game.`,

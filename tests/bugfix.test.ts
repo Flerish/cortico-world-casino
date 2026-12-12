@@ -190,7 +190,7 @@ describe('ENV_PROMPT 瘦身:规则书按需取回(rules 动作 + 首次回合提
   function mkWorld(cfgPatch: Partial<typeof CASINO_DEFAULTS> = {}): CasinoWorld {
     const ctx = fakeWorldContext(CASINO, { scratchDir });
     Object.assign(ctx.cfg, { dealDelayMs: 0, ...cfgPatch });
-    return new CasinoWorld({ cfg: ctx.cfg, timezone: 'Asia/Shanghai', dataDir: ctx.dataDir, botDir: ctx.botDir, rng: () => 0 });
+    return new CasinoWorld({ cfg: ctx.cfg, timezone: 'Asia/Shanghai', dataDir: ctx.dataDir, botDir: ctx.botDir, rng: () => 0, firstMoverRng: () => 0.9 });
   }
   async function tool(world: CasinoWorld, name: string, args: Record<string, unknown>): Promise<any> {
     const w2 = world as unknown as { handleTool: (n: string, a: Record<string, unknown>) => Promise<string> };

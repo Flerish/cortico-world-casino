@@ -129,6 +129,10 @@ export interface HoldemState {
   /** 以弃牌结束时不亮弃牌方的底牌;摊牌局双方都亮。 */
   revealHole: boolean;
   byFold: boolean;
+  /** 开局设定的手数上限(缺省 = 不限);打满即结束本场。 */
+  handLimit?: number;
+  /** 已打满手数上限,本场结束(不可再发下一手)。 */
+  matchOver?: boolean;
   history: HoldemRecord[];
 }
 

@@ -25,7 +25,7 @@ afterEach(() => rmSync(scratchDir, { recursive: true, force: true }));
 function worldWith(rng?: () => number, cfgPatch: Partial<typeof CASINO_DEFAULTS> = {}): CasinoWorld {
   const ctx = fakeWorldContext(CASINO, { scratchDir });
   Object.assign(ctx.cfg, { dealDelayMs: 0, ...cfgPatch });
-  return new CasinoWorld({ cfg: ctx.cfg, timezone: 'Asia/Shanghai', dataDir: ctx.dataDir, botDir: ctx.botDir, rng });
+  return new CasinoWorld({ cfg: ctx.cfg, timezone: 'Asia/Shanghai', dataDir: ctx.dataDir, botDir: ctx.botDir, rng, firstMoverRng: () => 0.9 });
 }
 
 /** c(1,'L') = 1♠ 光牌;kind: L 光 / T 种 / N 短册 / K 粕;id 自动按同类同月递增。 */

@@ -129,6 +129,7 @@ export interface PanelSnapshot {
   playerStreet?: number;
   aiStreet?: number;
   potUncalled?: number;
+  handLimit?: number | null;
   aiFolded?: boolean;
   playerFolded?: boolean;
   aiAllIn?: boolean;

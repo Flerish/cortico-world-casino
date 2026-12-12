@@ -115,6 +115,8 @@ export function buildPanelSnapshot(
       minRaise: h.minRaise,
       pot: matchedPot,
       potUncalled: h.ai.committed + h.player.committed - matchedPot,
+      handLimit: h.handLimit ?? null,
+      matchOver: Boolean(h.matchOver),
       playerStreet: h.player.street,
       aiStreet: h.ai.street,
       community: formatHand(h.community),

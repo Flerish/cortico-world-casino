@@ -18,7 +18,7 @@ import { FakeHost } from './helpers/fake-host.ts';
 const card = (rank: number, suit: number) => ({ rank, suit });
 
 /** 挂载正式面板：RPC 走真实 world handler，点击走真实 DOM。 */
-async function mountHoldem(tablePatch: Record<string, unknown>) {
+async function mountHoldem(tablePatch: Record<string, unknown> | null) {
   const dir = mkdtempSync(join(tmpdir(), 'casino-holdem-webui-'));
   const world = new CasinoWorld({ cfg: { ...CASINO_DEFAULTS, dealDelayMs: 0, proactiveInvite: false }, dataDir: dir, botDir: dir, timezone: 'UTC' });
   const dom = new JSDOM('<main id="panel"></main>', { url: 'http://localhost/' });
@@ -28,8 +28,10 @@ async function mountHoldem(tablePatch: Record<string, unknown>) {
   vi.stubGlobal('window', dom.window);
 
   const table = newTable(CASINO_DEFAULTS.startChips);
-  table.game = table.seatsOwner = 'holdem';
-  table.holdem = Object.assign(newHoldemState('player'), tablePatch) as typeof table.holdem;
+  if (tablePatch) {
+    table.game = table.seatsOwner = 'holdem';
+    table.holdem = Object.assign(newHoldemState('player'), tablePatch) as typeof table.holdem;
+  }
   saveTable(dir, table);
   await world.start(new FakeHost());
 
@@ -119,5 +121,47 @@ it('德州面板：筹码不够最小加注额时给出不足额全押按钮，�
     expect(ui.byText('加注到')).toBeUndefined();
     shove!.click();
     expect(ui.calls).toHaveBeenLastCalledWith('action', [{ action: 'raise', amount: 150 }]);
+  } finally { await ui.close(); }
+});
+
+it('德州开局弹手数上限:填了带 handLimit,留空不带', async () => {
+  const ui = await mountHoldem(null); // 空桌 → 大厅
+  try {
+    // 主菜单先选「本地」模式,才出现各游戏卡(面板的 lobbyMode 是模块级状态,可能已在本地页)。
+    ui.root.querySelector<HTMLButtonElement>('.mode-grid .game-card button')?.click();
+    const heCard = [...ui.root.querySelectorAll('.game-card')].find((c) => (c.textContent ?? '').includes('德州扑克'));
+    expect(heCard).toBeDefined();
+    heCard!.querySelector<HTMLButtonElement>('button')!.click();
+    // 弹窗出现:数字输入 + 开始/取消。
+    const input = ui.root.querySelector<HTMLInputElement>('.rules-overlay input.betinput');
+    expect(input).not.toBeNull();
+    input!.value = '5';
+    ui.byText('开始')!.click();
+    expect(ui.calls).toHaveBeenLastCalledWith('action', [{ action: 'newgame', game: 'holdem', handLimit: 5 }]);
+  } finally { await ui.close(); }
+});
+
+it('德州开局弹手数上限:留空 = 不限', async () => {
+  const ui = await mountHoldem(null);
+  try {
+    ui.root.querySelector<HTMLButtonElement>('.mode-grid .game-card button')?.click();
+    const heCard = [...ui.root.querySelectorAll('.game-card')].find((c) => (c.textContent ?? '').includes('德州扑克'));
+    heCard!.querySelector<HTMLButtonElement>('button')!.click();
+    ui.byText('开始')!.click();
+    expect(ui.calls).toHaveBeenLastCalledWith('action', [{ action: 'newgame', game: 'holdem' }]);
+  } finally { await ui.close(); }
+});
+
+it('德州打满手数上限:面板给总结果,不再给「发下一手」', async () => {
+  const ui = await mountHoldem({
+    phase: 'idle', round: 3, button: 'player', toAct: null, winner: 'player',
+    handLimit: 3, matchOver: true,
+    ai: { cards: [], committed: 0, street: 0, acted: true, folded: false, allIn: false },
+    player: { cards: [], committed: 0, street: 0, acted: true, folded: false, allIn: false },
+  });
+  try {
+    expect(ui.byText('发下一手')).toBeUndefined();
+    expect(ui.root.textContent).toContain('本场已打满 3 手');
+    expect(ui.root.textContent).toContain('手数上限 3');
   } finally { await ui.close(); }
 });
