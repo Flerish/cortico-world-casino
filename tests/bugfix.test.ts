@@ -131,8 +131,13 @@ describe('bug12: 观战庄家端不泄露对端底牌(进行中)', () => {
     e.startHand(); // 进行中
     w.starpost.session = { game: 'holdem', peer: '67890', chips: { '12345': 500, '67890': 500 }, bank: '12345', engine: e, timers: [], handsTotal: 0, lastState: null, lastSettle: null, lastIncomingAt: Date.now() };
     const inner = w.spectateSnapshot().snapshot;
-    expect(inner.playerCards).toEqual([]); // 对端(闲家)底牌不泄露
-    expect(inner.aiCards).toBeNull(); // 庄家自己底牌进行中也不亮(与单机一致)
+    // 席位约定:'player' 位 = 本机(此局坐庄),'ai' 位 = 对端(闲家)。
+    expect(inner.playerCards.length).toBe(2); // 自己的底牌在自己这侧可见
+    expect(inner.aiCards).toBeNull(); // 对端(闲家)底牌进行中不泄露
+    expect(inner.aiHoleCount).toBe(2); // 只透出张数
+    // 摊牌后才亮对端底牌。
+    (e as unknown as { state: { street: string } }).state.street = 'showdown';
+    expect(w.spectateSnapshot().snapshot.aiCards.length).toBe(2);
     await world.stop();
   });
 });

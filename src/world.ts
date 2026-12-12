@@ -2104,9 +2104,10 @@ export class CasinoWorld implements World {
     const base = {
       game: session.game as unknown,
       pausedGames: [] as string[],
-      gameChips: { blackjack: { ai: myChips, player: peerChips }, holdem: null },
-      ai: seatView(myChips),
-      player: seatView(peerChips),
+      // 席位约定:'ai' 位 = 远程对手,'player' 位 = 本机(与面板 T.ai / T.me 标签一致)。
+      gameChips: { blackjack: { ai: peerChips, player: myChips }, holdem: null },
+      ai: seatView(peerChips),
+      player: seatView(myChips),
       minBet: this.opts.cfg.minBet,
       maxBet: this.opts.cfg.maxBet,
       startChips: this.opts.cfg.startChips,
@@ -2123,7 +2124,9 @@ export class CasinoWorld implements World {
         const kv = session.lastState ?? {};
         const settleKv = session.lastSettle ?? {};
         const outcomeKv: 'win' | 'lose' | 'push' | null = settleKv.result ? (settleKv.result === 'player' ? 'win' : settleKv.result === 'bank' ? 'lose' : 'push') : null;
-        const aiRole = iAmBank ? 'ai' : 'player';
+        // 席位约定(与其余三个游戏一致):'player' 位 = 本机,'ai' 位 = 远程对手。
+        // aiRole 表示"庄家在哪一位":本机坐庄 → 'player',对方坐庄 → 'ai'。
+        const aiRole = iAmBank ? 'player' : 'ai';
         return { state: 'active', snapshot: {
           ...base,
           game: 'blackjack',
@@ -2140,13 +2143,14 @@ export class CasinoWorld implements World {
           dealerVisibleTotal: kv.dealerUp ? Number(kv.dealerUp) : null,
           dealerTotal: null,
           holeCount: 0,
-          lastResult: settleKv.result ? { dealer: aiRole === 'ai' ? 'ai' : 'player', round: session.handsTotal, bet: Number(kv.bet ?? 0), hands: [{ cards: [], bet: Number(kv.bet ?? 0), outcome: outcomeKv }], dealerCards: settleKv.dealer && settleKv.dealer !== 'none' ? settleKv.dealer.split(',') : [], insurance: 0, insuranceWon: false, delta: iAmBank ? -Number(settleKv.delta ?? 0) : Number(settleKv.delta ?? 0), surrendered: false, at: nowIso(this.opts.timezone) } : null,
+          lastResult: settleKv.result ? { dealer: aiRole === 'ai' ? 'ai' : 'player', round: session.handsTotal, bet: Number(kv.bet ?? 0), hands: [{ cards: [], bet: Number(kv.bet ?? 0), outcome: outcomeKv }], dealerCards: settleKv.dealer && settleKv.dealer !== 'none' ? settleKv.dealer.split(',') : [], insurance: 0, insuranceWon: false, delta: Number(settleKv.delta ?? 0), surrendered: false, at: nowIso(this.opts.timezone) } : null,
           history: [],
         } };
       }
       const h = bj.hand;
       const settle = bj.lastSettle;
-      const aiRole = iAmBank ? 'ai' : 'player';
+      // 同上:'player' 位 = 本机(庄家端即坐庄的我),'ai' 位 = 远程闲家。
+      const aiRole = iAmBank ? 'player' : 'ai';
       const dealerCards: Card[] = h ? h.dealerCards : [];
       const playerCards: Card[] = h ? h.playerCards : [];
       const holeRevealed = h ? !h.holeHidden : Boolean(settle);
@@ -2181,10 +2185,13 @@ export class CasinoWorld implements World {
           round: session.handsTotal,
           bet,
           hands: [{ cards: [], bet, outcome }],
-          dealerCards: [],
+          // 结算即亮庄家牌,本机坐庄时这里就是自己的牌面(观战横幅"vs"段不空着)。
+          dealerCards: dealerCards.map((c) => formatCard(c)),
           insurance: 0,
           insuranceWon: false,
-          delta: iAmBank ? -settle.delta : settle.delta,
+          // HandRecord.delta 语义是"闲家(非庄席)的筹码增减",与谁是我无关;
+          // 面板会按 dealer 字段把它换算成本机视角,所以这里恒用闲家值。
+          delta: settle.delta,
           surrendered: false,
           at: nowIso(this.opts.timezone),
         } : null,
@@ -2322,7 +2329,7 @@ export class CasinoWorld implements World {
 
     const hd = engine as RemoteHoldem;
     if (!hd?.state) {
-      // 客座端:无权威引擎,用缓存的 state kv 构建完整视角(自己的底牌可见,对方的只见张数)。
+      // 客座端:无权威引擎,用缓存的 state kv 构建"闲家本人"视角——自己的底牌明牌,对方只见张数。
       const kv = session.lastState ?? {};
       const holeCards = kv.hole && kv.hole !== 'none' ? kv.hole.split(',') : [];
       return { state: 'active', snapshot: {
@@ -2330,46 +2337,51 @@ export class CasinoWorld implements World {
         game: 'holdem',
         phase: kv.street === 'showdown' ? 'runout' : (kv.street ?? 'idle'),
         round: session.handsTotal + 1,
-        button: (kv.button === 'bank') === iAmBank ? 'ai' : 'player',
-        toAct: kv.turn === 'you' ? 'ai' : 'player',
+        // 本机占 'player' 位(面板下方"我"席)。
+        button: kv.button === 'player' ? 'player' : 'ai',
+        toAct: kv.turn === 'you' ? 'player' : 'ai',
         winner: null,
         revealHole: false,
         byFold: false,
         blinds: { sb: Math.max(1, Math.floor(this.opts.cfg.holdemBlind / 2)), bb: this.opts.cfg.holdemBlind },
         streetCap: this.opts.cfg.maxBet,
-        currentBet: Number(kv.currentBet ?? 0),
+        // state 参数里只带"本街还需跟多少",换算成本街注额(本街已投按 0 起算),面板要跟金额才准。
+        currentBet: Number(kv.toCall ?? 0),
         minRaise: Number(kv.minRaise ?? 0),
         pot: Number(kv.pot ?? 0),
         community: kv.board && kv.board !== 'none' ? kv.board.split(',') : [],
-        playerCards: [],
-        aiCards: holeCards,
-        aiHoleCount: holeCards.length,
-        aiCommitted: Number(kv.myCommitted ?? 0),
-        playerCommitted: Number(kv.oppCommitted ?? 0),
-        aiFolded: kv.myFolded === 'true',
-        playerFolded: kv.oppFolded === 'true',
-        aiAllIn: kv.myAllIn === 'true',
-        playerAllIn: kv.oppAllIn === 'true',
+        playerCards: holeCards,
+        aiCards: null,
+        aiHoleCount: kv.street && kv.street !== 'idle' ? 2 : 0,
+        playerCommitted: Number(kv.myCommitted ?? 0),
+        aiCommitted: Number(kv.oppCommitted ?? 0),
+        playerFolded: kv.myFolded === 'true',
+        aiFolded: kv.oppFolded === 'true',
+        playerAllIn: kv.myAllIn === 'true',
+        aiAllIn: kv.oppAllIn === 'true',
         lastHoldem: null,
         holdemHistory: [],
       } };
     }
     const st = hd.state;
-    const myCards = iAmBank ? st.hole.bank : st.hole.player;
-    const peerCards = iAmBank ? st.hole.player : st.hole.bank;
-    const mySeat = iAmBank ? st.seats.bank : st.seats.player;
-    const peerSeat = iAmBank ? st.seats.player : st.seats.bank;
+    // 本机占 'player' 位,'ai' 位是远程对手;庄/闲身份只影响谁先行动,不影响席位归属。
+    const mySide: 'bank' | 'player' = iAmBank ? 'bank' : 'player';
+    const myCards = mySide === 'bank' ? st.hole.bank : st.hole.player;
+    const peerCards = mySide === 'bank' ? st.hole.player : st.hole.bank;
+    const mySeat = mySide === 'bank' ? st.seats.bank : st.seats.player;
+    const peerSeat = mySide === 'bank' ? st.seats.player : st.seats.bank;
     const settle = hd.lastSettle;
-    const winner: 'ai' | 'player' | null = settle && settle.winner !== 'push' ? (settle.winner === 'player' ? (iAmBank ? 'player' : 'ai') : (iAmBank ? 'ai' : 'player')) : null;
+    const reveal = st.street === 'showdown' || Boolean(settle);
+    const winner: 'ai' | 'player' | null = settle && settle.winner !== 'push' ? (settle.winner === mySide ? 'player' : 'ai') : null;
     return { state: 'active', snapshot: {
       ...base,
       game: 'holdem',
       phase: st.street === 'showdown' ? 'runout' : st.street,
       round: session.handsTotal + 1,
-      button: (st.button === 'bank') === iAmBank ? 'ai' : 'player',
-      toAct: st.turn ? (st.turn === 'bank') === iAmBank ? 'ai' : 'player' : null,
+      button: st.button === mySide ? 'player' : 'ai',
+      toAct: st.turn ? (st.turn === mySide ? 'player' : 'ai') : null,
       winner,
-      revealHole: st.street === 'showdown' || Boolean(settle),
+      revealHole: reveal,
       byFold: settle?.reason.includes('弃牌') ?? false,
       blinds: { sb: Math.max(1, Math.floor(this.opts.cfg.holdemBlind / 2)), bb: this.opts.cfg.holdemBlind },
       streetCap: this.opts.cfg.maxBet,
@@ -2377,15 +2389,18 @@ export class CasinoWorld implements World {
       minRaise: st.minRaise,
       pot: st.pot,
       community: st.community.map((c) => formatCard(c)),
-      playerCards: st.street === 'showdown' || Boolean(settle) ? peerCards.map((c) => formatCard(c)) : [],
-      aiCards: st.street === 'showdown' || Boolean(settle) ? myCards.map((c) => formatCard(c)) : null,
-      aiHoleCount: myCards.length,
-      aiCommitted: mySeat.committed,
-      playerCommitted: peerSeat.committed,
-      aiFolded: mySeat.folded,
-      playerFolded: peerSeat.folded,
-      aiAllIn: mySeat.allIn,
-      playerAllIn: peerSeat.allIn,
+      // 自己的底牌:本人视角恒可见;对手底牌只在摊牌后亮。
+      playerCards: myCards.map((c) => formatCard(c)),
+      aiCards: reveal ? peerCards.map((c) => formatCard(c)) : null,
+      aiHoleCount: peerCards.length,
+      playerCommitted: mySeat.committed,
+      aiCommitted: peerSeat.committed,
+      playerStreet: mySeat.street,
+      aiStreet: peerSeat.street,
+      playerFolded: mySeat.folded,
+      aiFolded: peerSeat.folded,
+      playerAllIn: mySeat.allIn,
+      aiAllIn: peerSeat.allIn,
       lastHoldem: null,
       holdemHistory: [],
     } };

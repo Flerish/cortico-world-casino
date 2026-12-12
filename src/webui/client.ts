@@ -224,9 +224,10 @@ function bjResultBanner(T: PanelText, state: Snapshot): HTMLElement | null {
   if (!last || state.phase !== 'betting') return null;
   const playerDelta = last.dealer === 'ai' ? last.delta : -last.delta;
   const banner = el('div', `banner ${last.surrendered ? 'lose' : playerDelta > 0 ? 'win' : playerDelta === 0 ? 'push' : 'lose'}`);
-  const mainOutcome = last.hands.length > 1
-    ? (playerDelta > 0 ? 'win' : playerDelta < 0 ? 'lose' : 'push')
-    : last.hands[0]?.outcome ?? 'push';
+  // hands[0].outcome 描述的是"闲家"这一手的结果;我坐庄时闲家是对手,不能直接当成我的胜负。
+  // 我这一侧的胜负以 playerDelta 为准,只有我当闲家时才保留黑杰克/爆牌等细分文案。
+  const myOutcome = playerDelta > 0 ? 'win' : playerDelta < 0 ? 'lose' : 'push';
+  const mainOutcome = last.hands.length > 1 ? myOutcome : (last.dealer === 'ai' ? last.hands[0]?.outcome ?? myOutcome : myOutcome);
   const pill = outcomePill(T, mainOutcome);
   const handsText = last.hands
     .map((h) => `${h.cards.join(' ')}(${T.outcome[h.outcome] ?? h.outcome})`)
@@ -250,6 +251,8 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
   if (!state.spectate) lastRealSnapshot = state;
   if (state.game !== 'blackjack' && state.game !== 'holdem') ui.bet = 0;
   const T = panelText(ctx.language);
+  /** 联机观战时对面是本机之外另一位玩家(其 AI 代打),席位标签用「对方」而不是「AI」。 */
+  const oppLabel = state.spectate ? T.online.peerLabel : T.ai;
   const root = ctx.root;
   root.replaceChildren();
   escCleanup?.();
@@ -1112,7 +1115,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
 
     const dealerSeat = el('div', 'seat');
     const dealerHead = el('div', 'seat-head');
-    dealerHead.append(el('span', undefined, dealerIsAi ? T.ai : T.me));
+    dealerHead.append(el('span', undefined, dealerIsAi ? oppLabel : T.me));
     dealerHead.append(el('span', 'seat-role', T.roleDealer));
     dealerSeat.append(dealerHead);
     const dealerCards = el('div', 'cards');
@@ -1147,7 +1150,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
 
     const playerSeat = el('div', 'seat');
     const playerHead = el('div', 'seat-head');
-    playerHead.append(el('span', undefined, dealerIsAi ? T.me : T.ai));
+    playerHead.append(el('span', undefined, dealerIsAi ? T.me : oppLabel));
     playerHead.append(el('span', 'seat-role', T.rolePlayer));
     playerSeat.append(playerHead);
     const playerCards = el('div', 'cards');
@@ -1343,7 +1346,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     // 对方席(上):庄位标识;摊牌亮底牌,其余背面
     const aiSeat = el('div', 'seat');
     const aiHead = el('div', 'seat-head');
-    aiHead.append(el('span', undefined, T.ai));
+    aiHead.append(el('span', undefined, oppLabel));
     if (he.button === 'ai' && he.round > 0) aiHead.append(el('span', 'seat-role', T.holdem.buttonBadge));
     if (he.aiFolded) aiHead.append(el('span', 'seat-role', T.holdem.aiFolded));
     aiSeat.append(aiHead);
@@ -1601,7 +1604,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     // 对方席(上,背面)
     const aiSeat = el('div', 'seat');
     const aiHead = el('div', 'seat-head');
-    aiHead.append(el('span', undefined, T.ai));
+    aiHead.append(el('span', undefined, oppLabel));
     aiHead.append(el('span', 'seat-role', T.rolePlayer));
     aiSeat.append(aiHead);
     const aiCards = el('div', 'cards');
@@ -1928,7 +1931,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     // 对方席:手牌背面 + 收集区
     const aiSeat = el('div', 'seat');
     const aiHead = el('div', 'seat-head');
-    aiHead.append(el('span', undefined, T.ai), el('span', 'total-pill', T.hanafuda.collectLabel(state.aiCollect?.light.length ?? 0, state.aiCollect?.tane.length ?? 0, state.aiCollect?.tan.length ?? 0, state.aiCollect?.kasu.length ?? 0)));
+    aiHead.append(el('span', undefined, oppLabel), el('span', 'total-pill', T.hanafuda.collectLabel(state.aiCollect?.light.length ?? 0, state.aiCollect?.tane.length ?? 0, state.aiCollect?.tan.length ?? 0, state.aiCollect?.kasu.length ?? 0)));
     aiSeat.append(aiHead);
     const aiBacks = el('div', 'cards');
     for (let i = 0; i < (state.aiHandCount ?? 0); i++) {
@@ -1965,7 +1968,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     const reveal = state.hanafudaLastReveal;
     if (reveal) {
       const shown = el('div', 'pot-inner');
-      shown.append(el('div', undefined, T.hanafuda.revealLabel(reveal.round, reveal.side === 'ai' ? T.ai : T.me)));
+      shown.append(el('div', undefined, T.hanafuda.revealLabel(reveal.round, reveal.side === 'ai' ? oppLabel : T.me)));
       const row = el('div', 'cards');
       row.append(hanaEl(reveal.card, false), el('span', undefined, hanafudaCardLabel(reveal.card.r, reveal.card.s)));
       shown.append(row);
