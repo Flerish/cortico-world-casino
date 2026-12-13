@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { parseOnlineMessage } from '../src/online-protocol.ts';
 import { RemoteBlackjack } from '../src/remote-blackjack.ts';
 import { RemoteHoldem } from '../src/remote-holdem.ts';
+import { blackjackHandResult } from '../src/games/blackjack/rules.ts';
 import { holdemBettingRange, holdemDisplayedPot, holdemSettlement, holdemWagerError } from '../src/games/holdem/rules.ts';
 import { CASINO_TOOL_DECLS, CasinoWorld } from '../src/world.ts';
 import { CASINO } from '../src/definition.ts';
@@ -34,6 +35,20 @@ describe('bug1: handoff 筹码账本允许负数', () => {
     expect(parseOnlineMessage('@casino handoff chips=111:980,222:1020 hands=1')).not.toBeNull();
     expect(parseOnlineMessage('@casino handoff chips=abc:1,222:2 hands=1')).toBeNull();
     expect(parseOnlineMessage('@casino handoff chips=111:1 hands=1')).toBeNull();
+  });
+});
+
+describe('经典 21 点单手结算规则', () => {
+  it('按自然 21、分牌自然牌限制及庄家爆牌判定结果', () => {
+    expect(blackjackHandResult({ playerTotal: 21, playerNatural: true, fromSplit: false, dealerTotal: 20, dealerNatural: false, bet: 100 })).toEqual({ outcome: 'blackjack', delta: 150 });
+    expect(blackjackHandResult({ playerTotal: 21, playerNatural: true, fromSplit: true, dealerTotal: 20, dealerNatural: false, bet: 100 })).toEqual({ outcome: 'win', delta: 100 });
+    expect(blackjackHandResult({ playerTotal: 19, playerNatural: false, fromSplit: false, dealerTotal: 22, dealerNatural: false, bet: 100 })).toEqual({ outcome: 'win', delta: 100 });
+  });
+
+  it('处理庄家天然、平局、爆牌及投降派彩', () => {
+    expect(blackjackHandResult({ playerTotal: 21, playerNatural: true, fromSplit: false, dealerTotal: 21, dealerNatural: true, bet: 100 })).toEqual({ outcome: 'push', delta: 0 });
+    expect(blackjackHandResult({ playerTotal: 22, playerNatural: false, fromSplit: false, dealerTotal: 18, dealerNatural: false, bet: 100 })).toEqual({ outcome: 'bust', delta: -100 });
+    expect(blackjackHandResult({ playerTotal: 16, playerNatural: false, fromSplit: false, dealerTotal: 18, dealerNatural: false, bet: 101, initialOutcome: 'surrender' })).toEqual({ outcome: 'surrender', delta: -50 });
   });
 });
 

@@ -27,6 +27,7 @@ import { parseOnlineMessage, onlineLine, composeOnlineMessage, ONLINE_GAMES, ONL
 import { RemoteBlackjack } from './remote-blackjack.ts';
 import { RemoteOldMaid } from './remote-oldmaid.ts';
 import { RemoteHoldem, type RemoteHoldemAct } from './remote-holdem.ts';
+import { blackjackHandResult, type BlackjackOutcome } from './games/blackjack/rules.ts';
 import { holdemBettingRange, holdemDisplayedPot, holdemSettlement, holdemWagerError } from './games/holdem/rules.ts';
 import { modelText, readModelLanguage, readOwnerLabel, type ModelText } from './model-text.ts';
 import {
@@ -2725,24 +2726,17 @@ export class CasinoWorld implements World {
     const handViews: HandRecord['hands'] = [];
     for (const hand of bj.hands) {
       const value = handValue(hand.cards);
-      let outcome: Outcome = hand.outcome ?? 'push';
-      let handDelta = 0;
-      if (outcome !== 'surrender') {
-        if (value.total > 21) outcome = 'bust';
-        else if (dealer.total > 21) outcome = 'win';
-        else if (value.natural && !hand.fromSplit && !dealer.natural) outcome = 'blackjack';
-        else if (dealer.natural && !(value.natural && !hand.fromSplit)) outcome = 'lose';
-        else if (value.total > dealer.total) outcome = 'win';
-        else if (value.total < dealer.total) outcome = 'lose';
-        else outcome = 'push';
-      }
-      hand.outcome = outcome;
-      if (outcome === 'surrender') handDelta = -Math.floor(hand.bet / 2);
-      else if (outcome === 'bust' || outcome === 'lose') handDelta = -hand.bet;
-      else if (outcome === 'blackjack') handDelta = Math.round(hand.bet * 1.5);
-      else if (outcome === 'win') handDelta = hand.bet;
-      else handDelta = 0;
-      delta += handDelta;
+      const result = blackjackHandResult({
+        playerTotal: value.total,
+        playerNatural: value.natural,
+        fromSplit: hand.fromSplit,
+        dealerTotal: dealer.total,
+        dealerNatural: dealer.natural,
+        bet: hand.bet,
+        initialOutcome: hand.outcome,
+      });
+      const outcome: Outcome = hand.outcome = result.outcome as BlackjackOutcome;
+      delta += result.delta;
       if (outcome === 'win' || outcome === 'blackjack') idlerWins++;
       else if (outcome === 'push') idlerPushes++;
       else idlerLosses++;
