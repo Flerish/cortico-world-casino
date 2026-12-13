@@ -94,7 +94,7 @@ const zh = {
   `,
   rulesOldmaidHtml: `
     <h4>怎么开局</h4>
-    <p>点「开局」→ 整副 52 张里先随机藏起一张,谁也不给——它同点的同伴就是「鬼牌」→ 剩下 51 张轮流发完 → 双方先弃掉手里成对的牌 → 你先抽。</p>
+    <p>点「开局」→ 整副 52 张里先随机藏起一张,谁也不给——它同点的同伴就是「鬼牌」→ 剩下 51 张轮流发完 → 双方先弃掉手里成对的牌 → 本地开局随机决定谁先抽。</p>
     <h4>怎么抽牌</h4>
     <ul>
       <li><b>你的回合:</b>点对方任意一张背面牌抽走它——挑哪张全凭记忆和直觉。</li>
@@ -149,7 +149,7 @@ const zh = {
     </ul>
     <h4>胜负</h4>
     <ul>
-      <li>手牌与山札打完都没人收手 = 流局。默认 3 局比累计文(可配 6/12 局),文差直接换算筹码。</li>
+      <li>双方手牌打完仍无人收手即流局，剩余山札不补入手牌。默认 3 局比累计文(可配 6/12 局),文差直接换算筹码。</li>
       <li>场牌与收集区双方公开;只有手牌是秘密。</li>
     </ul>
   `,
@@ -240,6 +240,9 @@ const zh = {
     resultPlayer: '闲家胜',
     resultBank: '庄家胜',
     phaseAwaitBet: '等待闲家下注…',
+    acting: (who: string) => `${who}行动中…`,
+    awaitingDeal: '等待发牌…',
+    settled: '本手已结束',
   },
   gamePicker: {
     title: '选一个游戏开局',    blackjackTitle: '21 点',
@@ -489,7 +492,7 @@ const en: PanelText = {
   `,
   rulesOldmaidHtml: `
     <h4>Starting a game</h4>
-    <p>Tap "Start" → one card is hidden away from the full 52-card deck, dealt to no one — its rank-mate becomes the "Old Maid" → the remaining 51 cards are dealt around → both sides discard their pairs first → you draw first.</p>
+    <p>Tap "Start" → one card is hidden away from the full 52-card deck, dealt to no one — its rank-mate becomes the "Old Maid" → the remaining 51 cards are dealt around → both sides discard their pairs first → in local play, the first draw is decided at random.</p>
     <h4>Drawing</h4>
     <ul>
       <li><b>Your turn:</b> click any face-down card of the opponent to take it — memory and gut feeling are your tools.</li>
@@ -544,7 +547,7 @@ const en: PanelText = {
     </ul>
     <h4>Scoring</h4>
     <ul>
-      <li>Nobody stops before hand and deck run out = a draw. Default 3 rounds by total points (6/12 configurable); the point gap converts straight to chips.</li>
+      <li>If both hands run out without anyone stopping, the round is a draw. Cards left in the deck do not refill hands. Default 3 rounds by total points (6/12 configurable); the point gap converts straight to chips.</li>
       <li>Field and collected piles are public; only hands are secret.</li>
     </ul>
   `,
@@ -635,6 +638,9 @@ const en: PanelText = {
     resultPlayer: 'player won',
     resultBank: 'bank won',
     phaseAwaitBet: 'Waiting for the player to bet…',
+    acting: (who: string) => `${who} is acting…`,
+    awaitingDeal: 'Waiting for the deal…',
+    settled: 'Hand complete',
   },
   gamePicker: {
     title: 'Pick a game to start',

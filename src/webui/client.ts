@@ -224,7 +224,7 @@ let lastSpectateJson = '';
 
 function bjResultBanner(T: PanelText, state: Snapshot): HTMLElement | null {
   const last = state.lastResult;
-  if (!last || state.phase !== 'betting') return null;
+  if (!last || state.phase !== (state.spectate ? 'settled' : 'betting')) return null;
   const playerDelta = last.dealer === 'ai' ? last.delta : -last.delta;
   const banner = el('div', `banner ${last.surrendered ? 'lose' : playerDelta > 0 ? 'win' : playerDelta === 0 ? 'push' : 'lose'}`);
   // hands[0].outcome 描述的是"闲家"这一手的结果;我坐庄时闲家是对手,不能直接当成我的胜负。
@@ -548,6 +548,20 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
 
   const wrap = el('div', 'casino-wrap');
   root.append(wrap);
+  const showSpectateStatus = (text: string): void => {
+    const status = el('div', 'banner wait spectate-status');
+    status.append(el('span', 'banner-text', text));
+    wrap.append(status);
+  };
+  const showSpectateTurn = (owner: 'player' | 'ai' | null | undefined): void => {
+    if (state.spectateResult) {
+      const result = state.spectateResult;
+      const banner = el('div', `banner ${result}`);
+      banner.append(outcomePill(T, result), el('span', 'banner-text', T.online.settled));
+      wrap.append(banner);
+    } else if (!owner || state.awaitingDeal) showSpectateStatus(T.online.awaitingDeal);
+    else showSpectateStatus(T.online.acting(owner === 'player' ? T.online.selfSide : oppLabel));
+  };
 
   // ── 顶栏 ──
   const topbar = el('div', 'casino-topbar');
@@ -563,7 +577,9 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
   topbarLeft.append(el('span', 'casino-title', T.title));
   topbar.append(topbarLeft);
   const softLabel = state.dealerHitsSoft17 ? T.soft17Hit : T.soft17Stand;
-  const gameLabel = state.game === 'blackjack' ? (state.aiRole === 'dealer' ? T.roleText.aiDealer : T.roleText.meDealer)
+  const gameLabel = state.game === 'blackjack' ? (state.spectate
+    ? (state.aiRole === 'dealer' ? T.online.peerIsBank : T.online.youAreBank)
+    : (state.aiRole === 'dealer' ? T.roleText.aiDealer : T.roleText.meDealer))
     : state.game === 'oldmaid' ? T.gamePicker.oldmaidTitle
       : state.game === 'holdem' ? `${T.gamePicker.holdemTitle} · ${T.holdem.blindsLabel(state.blinds?.sb ?? 0, state.blinds?.bb ?? 0)}`
         : state.game === 'hanafuda' ? `${T.gamePicker.hanafudaTitle} · ${T.hanafuda.roundLabel(state.round ?? 0, state.roundsTotal ?? 3)}`
@@ -802,7 +818,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
           if (spectateBarEl) ctx.root.prepend(spectateBarEl); // 稳定横幅重新贴回
           return;
         }
-        friendsCard.querySelectorAll('.friend-row').forEach((n) => n.remove());
+        friendsCard.querySelectorAll('.friend-row, .lobby-empty').forEach((n) => n.remove());
         const friends = (data.friends ?? []) as Array<{ id: string; nickname: string; online: boolean; inGame: boolean }>;
         if (!friends.length) {
           friendsCard.append(el('div', 'lobby-empty', T.online.noFriends));
@@ -1142,7 +1158,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     }
     const dealerFoot = el('div', 'seat-head');
     dealerFoot.append(chipsEl(T.bank, dealerSeatView.chips, dealerIsAi ? 'blue' : 'gold'));
-    dealerFoot.append(statsEl(T, dealerSeatView));
+    if (!state.spectate) dealerFoot.append(statsEl(T, dealerSeatView));
     dealerSeat.append(dealerFoot);
     felt.append(dealerSeat);
 
@@ -1175,7 +1191,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     }
     const playerFoot = el('div', 'seat-head');
     playerFoot.append(chipsEl(T.chips, playerSeatView.chips, dealerIsAi ? 'gold' : 'blue'));
-    playerFoot.append(statsEl(T, playerSeatView));
+    if (!state.spectate) playerFoot.append(statsEl(T, playerSeatView));
     playerSeat.append(playerFoot);
     felt.append(playerSeat);
 
@@ -1184,7 +1200,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     const banner = bjResultBanner(T, state);
     if (banner) bannerBox.append(banner);
 
-    const waitingAi =
+    const waitingAi = !state.spectate &&
       (bj.phase === 'betting' || bj.phase === 'insurance') && bj.aiRole === 'player';
     if (waitingAi) {
       const wait = el('div', 'banner wait');
@@ -1197,7 +1213,11 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     }
 
     const playerIsIdler = bj.aiRole === 'dealer';
-    if (bj.phase === 'betting' && playerIsIdler) {
+    if (state.spectate) {
+      if (state.awaitingDeal) showSpectateStatus(T.online.awaitingDeal);
+      else if (bj.phase === 'betting') showSpectateStatus(T.online.phaseAwaitBet);
+      else if (bj.phase === 'playerActing') showSpectateTurn(bj.dealerActing !== dealerIsAi ? 'player' : 'ai');
+    } else if (bj.phase === 'betting' && playerIsIdler) {
       const cap = Math.min(bj.maxBet, state.player.chips, state.ai.chips);
       ui.bet = Math.min(ui.bet, cap);
       const build = el('div', 'betbuild');
@@ -1369,7 +1389,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     aiSeat.append(el('div', 'total-pill', he.revealHole && he.aiCards?.length ? T.holdem.aiHoleShown(he.aiCards.join(' ')) : T.holdem.aiHoleHidden(Math.max(he.aiHoleCount, he.round > 0 ? 2 : 0))));
     const aiFoot = el('div', 'seat-head');
     aiFoot.append(chipsEl(T.chips, state.ai.chips, 'blue'));
-    aiFoot.append(statsEl(T, state.ai));
+    if (!state.spectate) aiFoot.append(statsEl(T, state.ai));
     aiSeat.append(aiFoot);
     felt.append(aiSeat);
 
@@ -1416,7 +1436,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     playerSeat.append(el('div', 'total-pill', `本手投入 ${he.playerCommitted} · ${T.holdem.streetLabel} ${he.playerStreet} / 底池 ${he.pot}`));
     const playerFoot = el('div', 'seat-head');
     playerFoot.append(chipsEl(T.chips, state.player.chips, 'gold'));
-    playerFoot.append(statsEl(T, state.player));
+    if (!state.spectate) playerFoot.append(statsEl(T, state.player));
     playerSeat.append(playerFoot);
     felt.append(playerSeat);
 
@@ -1436,7 +1456,9 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     }
 
     const myTurn = he.toAct === 'player' && !he.winner && he.phase !== 'runout' && he.phase !== 'idle';
-    if (he.matchOver) {
+    if (state.spectate) {
+      if (!he.winner || !last) showSpectateTurn(he.toAct);
+    } else if (he.matchOver) {
       // 打满手数上限:本场结束,给出总结果,不再发下一手。
       const mine = state.player.chips;
       const theirs = state.ai.chips;
@@ -1586,7 +1608,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       heList.append(line);
     }
     heHistory.append(heList);
-    wrap.append(heHistory);
+    if (!state.spectate) wrap.append(heHistory);
   }
 
   // ── 抽鬼牌桌面 ──
@@ -1616,7 +1638,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     aiHead.append(el('span', 'seat-role', T.rolePlayer));
     aiSeat.append(aiHead);
     const aiCards = el('div', 'cards');
-    const canPick = !omEnded && omTurnOwner === 'player';
+    const canPick = !state.spectate && !omEnded && omTurnOwner === 'player';
     for (let i = 0; i < omAiHandCount; i++) {
       const back = cardEl('', true, { key: `om-g${omPlays}-ai${i}`, kind: 'deal' });
       if (canPick) {
@@ -1651,13 +1673,17 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     const playerCards = el('div', 'cards');
     for (const text of omPlayerCards) playerCards.append(cardEl(text, false, { key: `om-g${omPlays}-p${text}`, kind: 'deal' }));
     playerSeat.append(playerCards);
-    playerSeat.append(el('div', 'total-pill', `${T.oldmaid.ownerHand(omPlayerHandCount)} · ${T.oldmaid.score(omScore.ai, omScore.player)}`));
+    const handLabel = T.oldmaid.ownerHand(omPlayerHandCount);
+    playerSeat.append(el('div', 'total-pill', state.spectate ? handLabel : `${handLabel} · ${T.oldmaid.score(omScore.ai, omScore.player)}`));
     felt.append(playerSeat);
 
     // ── 抽鬼牌结束横幅 + 场中央的「再来一局 / 返回主菜单」 ──
     const bannerBox = el('div');
     wrap.append(bannerBox);
-    if (omEnded && winner) {
+    if (state.spectate) {
+      if (state.hiddenCard) bannerBox.append(el('div', 'hidden-reveal', T.oldmaid.hiddenReveal(state.hiddenCard)));
+      showSpectateTurn(omTurnOwner);
+    } else if (omEnded && winner) {
       const playerWon = winner === 'player';
       const banner = el('div', `banner ${playerWon ? 'win' : 'lose'}`);
       banner.append(el('span', 'banner-text', playerWon ? T.oldmaid.winBanner : T.oldmaid.loseBanner));
@@ -1676,11 +1702,11 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     }
 
     // ── 回合操作:玩家回合点对方背面牌,无需按钮 ──
-    if (!omEnded && omTurnOwner === 'player') {
+    if (canPick) {
       const banner2 = el('div', 'banner wait');
       banner2.append(el('span', 'banner-text', T.oldmaid.yourTurn));
       wrap.append(banner2);
-    } else if (!omEnded && omTurnOwner === 'ai') {
+    } else if (!state.spectate && !omEnded && omTurnOwner === 'ai') {
       const banner2 = el('div', 'banner wait');
       banner2.append(el('span', 'banner-text', T.oldmaid.aiTurn));
       wrap.append(banner2);
@@ -1707,7 +1733,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       omList.append(line);
     });
     omHistory.append(omList);
-    wrap.append(omHistory);
+    if (!state.spectate) wrap.append(omHistory);
   }
 
   // ── 21点道具版桌面 ──
@@ -1909,7 +1935,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     const hfTurnOwner = state.turnOwner ?? 'player';
     const hfPickOwner = state.pickOwner ?? null;
     const hfEnded = state.matchOver === true;
-    const hfPlayerCanPlay = !hfEnded && hfTurnOwner === 'player' && state.phase === 'playHand' && !hfPickOwner;
+    const hfPlayerCanPlay = !state.spectate && !hfEnded && hfTurnOwner === 'player' && state.phase === 'playHand' && !hfPickOwner;
 
     /** 一张花札牌面(SVG)。canPlay = 玩家可点(出手牌或选场牌);悬停显示牌名与类别。 */
     function hanaEl(card: { r: number; s: number; id: number }, canPlay: boolean, onPlay?: () => void): HTMLElement {
@@ -1992,12 +2018,12 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       const key = hanafudaCardKey({ rank: card.r, suit: card.s, id: card.id });
       const index = state.hanafudaPickKeys?.indexOf(key) ?? fieldIndex;
       const pickable = hfPickOwner === 'player' && index >= 0;
-      const node = hanaEl(card, pickable, () => void send(ctx, T, 'hanafudaPick', { index, ...(state.hanafudaPickKeys ? { cardKey: key } : {}) }));
+      const node = hanaEl(card, pickable && !state.spectate, () => void send(ctx, T, 'hanafudaPick', { index, ...(state.hanafudaPickKeys ? { cardKey: key } : {}) }));
       if (pickable) node.classList.add('hf-pick');
       fieldRow.append(node);
     }
     felt.append(fieldRow);
-    if (hfPickOwner === 'player') {
+    if (!state.spectate && hfPickOwner === 'player') {
       const pickBanner = el('div', 'banner wait');
       pickBanner.append(el('span', 'banner-text', T.hanafuda.pickPrompt));
       felt.append(pickBanner);
@@ -2033,7 +2059,9 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     wrap.append(felt);
 
     // ── 决策:こいこい / 收手 ──
-    if (!hfEnded && state.phase === 'decide' && hfTurnOwner === 'player') {
+    if (state.spectate) {
+      showSpectateTurn(hfPickOwner ?? hfTurnOwner);
+    } else if (!hfEnded && state.phase === 'decide' && hfTurnOwner === 'player') {
       const row = el('div', 'btnrow');
       // 手牌已尽时こいこい只会把已成役的分拖成流局(引擎也按收手处理):只给收手并说明原因。
       if ((state.handCards ?? []).length === 0) {
@@ -2064,7 +2092,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     }
 
     // ── 终局横幅 + 再来一场 ──
-    if (hfEnded) {
+    if (hfEnded && !state.spectate) {
       const bannerBox = el('div');
       wrap.append(bannerBox);
       const ai = state.matchScores?.ai ?? 0;
@@ -2109,11 +2137,11 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       hfList.append(line);
     });
     hfHistory.append(hfList);
-    wrap.append(hfHistory);
+    if (!state.spectate) wrap.append(hfHistory);
   }
 
   // ── 21 点手历史 ──
-  if (state.game === 'blackjack') {
+  if (!state.spectate && state.game === 'blackjack') {
     const history = el('div', 'history');
     const toggle = el('button', 'history-toggle', T.historyToggle(ui.historyOpen, (state.history ?? []).length));
     toggle.type = 'button';
@@ -2143,7 +2171,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
 
   // ── 场次记录(21 点 / 德州共用) ──
   const matches = state.matches ?? [];
-  if (state.game === 'blackjack' || state.game === 'holdem' || matches.length > 0) {
+  if (!state.spectate && (state.game === 'blackjack' || state.game === 'holdem' || matches.length > 0)) {
     const matchBox = el('div', 'history');
     const matchToggle = el('button', 'history-toggle', T.matchToggle(ui.matchOpen, matches.length));
     matchToggle.type = 'button';

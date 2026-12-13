@@ -104,7 +104,7 @@ describe('联机 21 点:按庄/闲身份看牌', () => {
     }));
 
     const snap = view(world);
-    expect(snap.aiRole).toBe('ai'); // 对方坐庄,面板上席标「对方」
+    expect(snap.aiRole).toBe('dealer'); // 对方坐庄,面板上席标「对方」
     expect(snap.hands[0].cards).toEqual(['♥10', '♠10']); // 自己的暗牌自己是知道的
     expect(snap.dealerCards).toEqual(['♦10']); // 庄家只有明牌
     expect(snap.dealerTotal).toBeNull(); // 暗牌点数不泄
@@ -122,7 +122,7 @@ describe('联机 21 点:按庄/闲身份看牌', () => {
       const lastSettle = Object.fromEntries(bj.settleParts()!.map((part) => part.split('=')));
       setSession(world, baseSession('blackjack', { bank: PEER, handsTotal: 2, lastSettle }));
       expect(view(world)).toMatchObject({
-        phase: 'betting', round: 3, bet: 20, holeRevealed: true, dealerTotal: 17,
+        phase: 'settled', round: 3, bet: 20, holeRevealed: true, dealerTotal: 17,
         hands: [{ cards: ['♦A', '♥K'], total: 21, bet: 20, outcome: 'win', active: false }],
         lastResult: { round: 3, bet: 20, delta: 30, dealerCards: ['♣7', '♠10'], hands: [{ cards: ['♦A', '♥K'], bet: 20 }] },
       });
@@ -141,13 +141,13 @@ describe('联机 21 点:按庄/闲身份看牌', () => {
       const session = baseSession('blackjack', { bank: PEER, lastState, lastSettle });
       setSession(world, session);
       expect(view(world)).toMatchObject({
-        phase: 'betting', bet: 20, dealerVisibleTotal: 17,
+        phase: 'settled', bet: 20, dealerVisibleTotal: 17,
         hands: [{ cards: ['♦6', '♥5', '♥K'], total: 21, bet: 20, active: false }],
         lastResult: { bet: 20, delta: 20 },
       });
       const { cards: _cards, bet: _bet, ...legacySettle } = lastSettle;
       setSession(world, { ...session, lastSettle: legacySettle });
-      expect(view(world)).toMatchObject({ phase: 'betting', bet: 10, hands: [{ cards: ['♦6', '♥5'], total: 11, active: false }] });
+      expect(view(world)).toMatchObject({ phase: 'settled', bet: 10, hands: [{ cards: ['♦6', '♥5'], total: 11, active: false }] });
     } finally { await world.stop(); }
   });
 
@@ -156,9 +156,11 @@ describe('联机 21 点:按庄/闲身份看牌', () => {
     const bj = new RemoteBlackjack({ bankChips: 500, playerChips: 500, minBet: 10, maxBet: 100, dealerHitsSoft17: false, deck: bjDeck });
     bj.startHand(10);
     bj.stand(); // 闲家 20 停牌,庄家 17 不补 → 闲家赢
-    setSession(world, baseSession('blackjack', { bank: ME, engine: bj }));
+    const at = new Date().toISOString();
+    setSession(world, baseSession('blackjack', { bank: ME, engine: bj, handsTotal: 3, settledHand: { round: 3, at } }));
 
     const snap = view(world);
+    expect(snap).toMatchObject({ phase: 'settled', round: 3, lastResult: { round: 3, at } });
     expect(snap.lastResult.dealer).toBe('player'); // 本机坐庄
     expect(snap.lastResult.delta).toBe(10); // 闲家(对端)赢 10
     expect(snap.lastResult.dealerCards).toEqual(['♣7', '♠10']); // 结算后庄家牌全亮

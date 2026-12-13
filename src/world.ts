@@ -334,6 +334,8 @@ export interface OnlineSessionShape {
   lastState: Record<string, string> | null;
   /** 最近一次 settle 消息参数(kv,观战视图用)。 */
   lastSettle: Record<string, string> | null;
+  /** 观战记录结算时的局号和时间，不随轮询和异步发送完成而变化。 */
+  settledHand?: { round: number; at: string };
   /** 协议消息连续发送失败次数(配额耗尽/链路中断时累加;收到对方消息或发送成功即清零)。 */
   sendFails?: number;
   /** 最近一次 state 的局面指纹(重复收到同一局面不再唤醒 AI/重挂兜底——防消息风暴)。 */
@@ -894,6 +896,7 @@ export class CasinoWorld implements World {
     session.bank = session.peer;
     session.lastState = null;
     session.lastSettle = null;
+    session.settledHand = undefined;
     session.lastStateFp = undefined;
     try {
       // 老版本未按手数去重，超时后重发可能在下一手反向换庄时被当作新交接。
@@ -935,6 +938,7 @@ export class CasinoWorld implements World {
     const settleBody = engine.settleParts();
     if (settleBody) {
       session.lastSettle = this.kvFromParts(settleBody);
+      session.settledHand = { round: session.handsTotal + 1, at };
       await this.onlineSend(session.peer, onlineLine('settle', settleBody)).catch((e) => { this.recordOnlineSendFailure(session, e); });
       if (!this.sessionLive(session)) { console.log('[casino] settle 送达后会话已关闭,停止后续调度'); return; } // await 期间对端 stop 落地
     }
@@ -1356,6 +1360,7 @@ export class CasinoWorld implements World {
         if (!session || session.peer !== peer || session.bank === this.myBotId()) return; // 我是庄家:settle 是对方错位发来的,忽略
         touchSession();
         session.lastSettle = msg.kv;
+        session.settledHand ??= { round: session.handsTotal + 1, at };
         const kv = msg.kv;
         const reason = (() => { try { return decodeURIComponent(kv.reason ?? ''); } catch { return kv.reason ?? ''; } })();
         const chips = (kv.chips ?? '?:?').split(':');
@@ -1393,6 +1398,7 @@ export class CasinoWorld implements World {
         session.handsTotal = hands;
         session.lastState = null;
         session.lastSettle = null;
+        session.settledHand = undefined;
         session.lastIncomingAt = Date.now();
         session.engine = this.newRemoteEngine(session.game, 0);
         // handoff 引擎以交接账本为本手筹码。
@@ -2116,6 +2122,9 @@ export class CasinoWorld implements World {
     const iAmBank = session.bank === myId;
     const myChips = session.chips[myId] ?? 0;
     const peerChips = session.chips[session.peer] ?? 0;
+    const result = session.lastSettle?.result ?? session.engine?.lastSettle?.winner;
+    const spectateResult: PanelSnapshot['spectateResult'] = result === 'push' ? 'push'
+      : result === 'bank' || result === 'player' ? ((result === 'bank') === iAmBank ? 'win' : 'lose') : undefined;
     const seatView = (chips: number) => ({ chips, wins: 0, losses: 0, pushes: 0, net: 0, bankruptcies: 0 });
     const base = {
       game: session.game as unknown,
@@ -2130,19 +2139,23 @@ export class CasinoWorld implements World {
       dealerHitsSoft17: this.opts.cfg.dealerHitsSoft17,
       matches: [],
       spectate: true,
+      spectateResult,
+      awaitingDeal: !session.engine && !session.lastState && !session.lastSettle,
     };
     const engine = session.engine;
 
     if (session.game === 'blackjack') {
       const bj = engine ? (engine as RemoteBlackjack) : null;
+      // aiRole 表示对手扮演的角色，lastResult.dealer 则是庄家所在席位。
+      const aiRole: PanelSnapshot['aiRole'] = iAmBank ? 'player' : 'dealer';
+      const dealer = iAmBank ? 'player' : 'ai';
+      const round = session.settledHand?.round ?? session.handsTotal + 1;
+      const settledAt = session.settledHand?.at ?? new Date(session.lastIncomingAt).toISOString();
       if (!bj) {
         // 客座端:无权威引擎,用最近收到的 state/settle 参数构造视角(闲家自己的牌可见,庄家只亮明牌)。
         const kv = session.lastState ?? {};
         const settleKv = session.lastSettle ?? {};
         const outcomeKv: 'win' | 'lose' | 'push' | null = settleKv.result ? (settleKv.result === 'player' ? 'win' : settleKv.result === 'bank' ? 'lose' : 'push') : null;
-        // 席位约定(与其余三个游戏一致):'player' 位 = 本机,'ai' 位 = 远程对手。
-        // aiRole 表示"庄家在哪一位":本机坐庄 → 'player',对方坐庄 → 'ai'。
-        const aiRole = iAmBank ? 'player' : 'ai';
         // 结算消息到达后庄家底牌摊牌公开(settleParts 的 dealer);此前只该有"一张明牌 + 一张暗牌"。
         const settledDealer = settleKv.dealer && settleKv.dealer !== 'none' ? String(settleKv.dealer).split(',') : null;
         const settledDealerTotal = settledDealer ? handValue(parseCardList(settledDealer.join(','))).total : null;
@@ -2151,11 +2164,10 @@ export class CasinoWorld implements World {
         const bet = Number(settleKv.bet ?? kv.bet ?? 0);
         const acting = !outcomeKv && Boolean(kv.actions && kv.actions !== 'none');
         const total = settleKv.cards && playerCards.length ? handValue(parseCardList(cards)).total : kv.total ? Number(kv.total) : null;
-        const round = session.handsTotal + 1;
         return { state: 'active', snapshot: {
           ...base,
           game: 'blackjack',
-          phase: acting ? 'playerActing' : 'betting',
+          phase: outcomeKv ? 'settled' : acting ? 'playerActing' : 'betting',
           round,
           aiRole,
           bet,
@@ -2168,14 +2180,12 @@ export class CasinoWorld implements World {
           dealerVisibleTotal: settledDealerTotal ?? (kv.dealerUp ? Number(kv.dealerUp) : null),
           dealerTotal: settledDealerTotal,
           holeCount: settledDealer ? 0 : (kv.up && kv.up !== 'none' ? 1 : 0),
-          lastResult: outcomeKv ? { dealer: aiRole === 'ai' ? 'ai' : 'player', round, bet, hands: [{ cards: playerCards, bet, outcome: outcomeKv }], dealerCards: settledDealer ?? [], insurance: 0, insuranceWon: false, delta: Number(settleKv.delta ?? 0), surrendered: false, at: nowIso(this.opts.timezone) } : null,
+          lastResult: outcomeKv ? { dealer, round, bet, hands: [{ cards: playerCards, bet, outcome: outcomeKv }], dealerCards: settledDealer ?? [], insurance: 0, insuranceWon: false, delta: Number(settleKv.delta ?? 0), surrendered: false, at: settledAt } : null,
           history: [],
         } };
       }
       const h = bj.hand;
       const settle = bj.lastSettle;
-      // 同上:'player' 位 = 本机(庄家端即坐庄的我),'ai' 位 = 远程闲家。
-      const aiRole = iAmBank ? 'player' : 'ai';
       const dealerCards: Card[] = h ? h.dealerCards : [];
       const playerCards: Card[] = h ? h.playerCards : [];
       const holeRevealed = h ? !h.holeHidden : Boolean(settle);
@@ -2185,8 +2195,8 @@ export class CasinoWorld implements World {
       return { state: 'active', snapshot: {
         ...base,
         game: 'blackjack',
-        phase: bj.phase === 'awaitBet' || bj.phase === 'done' ? 'betting' : 'playerActing',
-        round: session.handsTotal + 1,
+        phase: settle ? 'settled' : bj.phase === 'awaitBet' ? 'betting' : 'playerActing',
+        round,
         aiRole,
         bet,
         insurance: 0,
@@ -2206,8 +2216,8 @@ export class CasinoWorld implements World {
         dealerTotal: holeRevealed && dealerCards.length ? handValue(dealerCards).total : null,
         holeCount: dealerCards.length - dealerVisible.length,
         lastResult: settle ? {
-          dealer: aiRole === 'ai' ? 'ai' : 'player',
-          round: session.handsTotal,
+          dealer,
+          round,
           bet,
           hands: [{ cards: playerCards.map((c) => formatCard(c)), bet, outcome }],
           // 结算即亮庄家牌,本机坐庄时这里就是自己的牌面(观战横幅"vs"段不空着)。
@@ -2218,7 +2228,7 @@ export class CasinoWorld implements World {
           // 面板会按 dealer 字段把它换算成本机视角,所以这里恒用闲家值。
           delta: settle.delta,
           surrendered: false,
-          at: nowIso(this.opts.timezone),
+          at: settledAt,
         } : null,
         history: [],
       } };
@@ -2264,7 +2274,7 @@ export class CasinoWorld implements World {
         discardPairs: st.discards.length,
         lastDiscards: st.discards.slice(-3).map((pair) => pair.map((c) => formatCard(c))),
         score: { ai: 0, player: 0 },
-        hiddenCard: null,
+        hiddenCard: st.done ? formatCard(st.hidden) : null,
         oldmaidPlays: session.handsTotal,
         oldmaidHistory: [],
       } };

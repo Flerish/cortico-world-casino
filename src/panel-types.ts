@@ -56,6 +56,8 @@ export interface ItemResultView {
 export interface PanelSnapshot {
   version: number;
   spectate?: boolean;
+  spectateResult?: 'win' | 'lose' | 'push';
+  awaitingDeal?: boolean;
   game: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb' | null;
   /** 有未完对局的游戏(打开时面板弹「继续/重新开始」)。 */
   pausedGames?: Array<'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb'>;
@@ -71,7 +73,7 @@ export interface PanelSnapshot {
   hanafudaScores?: { five: number; four: number; three: number };
   matches: MatchView[];
   // ── 21 点(game==='blackjack') ──
-  /** 21 点 betting/insurance/playerActing;德州 preflop…;花札 playHand/decide/over。 */
+  /** 21 点 betting/insurance/playerActing，观战结算为 settled；德州 preflop…；花札 playHand/decide/over。 */
   phase?: string;
   round?: number;
   aiRole?: 'dealer' | 'player';

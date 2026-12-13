@@ -8,7 +8,7 @@ import { JSDOM } from 'jsdom';
 import { expect, it, vi } from 'vitest';
 import type { WebUiPanelContext } from 'cortico/web/shared/client-panel.ts';
 import { CASINO_DEFAULTS } from '../src/config.ts';
-import client from '../src/webui/client.ts';
+import { RemoteBlackjack } from '../src/remote-blackjack.ts';
 import { CasinoWorld } from '../src/world.ts';
 import { FakeHost } from './helpers/fake-host.ts';
 import type { StarpostPost } from '../src/starpost-client.ts';
@@ -24,11 +24,10 @@ const post: StarpostPost = async (_url, body) => {
 
 const wait = (ms = 25): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/**
- * 观战面板复用的是单机牌桌渲染,按钮照常画出来。若不在动作入口拦住,
- * 点"跟注"会把 action 发给本地牌桌——本地恰好在打同款游戏时等于串台操作。
- */
-it('观战是只读视角:牌桌上的跟注按钮不会把动作发给本地牌桌', async () => {
+// 每个用例使用独立的面板状态，手动触发轮询，走实际的 world → RPC → DOM 路径。
+it.each(['好友列表', '德州', '21 点客座', '21 点庄家', '抽鬼牌', '花札'])('联机面板：%s', async (scenario) => {
+  vi.resetModules();
+  const client = (await import('../src/webui/client.ts')).default;
   const dir = mkdtempSync(join(tmpdir(), 'casino-spectate-readonly-'));
   const world = new CasinoWorld({
     cfg: {
@@ -66,7 +65,21 @@ it('观战是只读视角:牌桌上的跟注按钮不会把动作发给本地牌
       myAllIn: 'false', oppAllIn: 'false', hole: 'A♠,K♥', board: '2♣,7♦,9♠', button: 'player',
     },
   };
-  (world as unknown as { starpost: { session: unknown } }).starpost.session = session;
+  const sp = (world as unknown as { starpost: { session: unknown } }).starpost;
+  sp.session = session;
+  if (scenario === '21 点客座') {
+    sp.session = { ...session, game: 'blackjack', lastState: null,
+      lastSettle: { result: 'player', cards: '♦A,♥K', dealer: '♣7,♠10', bet: '20', delta: '+30' } };
+  } else if (scenario === '21 点庄家') {
+    const engine = new RemoteBlackjack({ bankChips: 500, playerChips: 500, minBet: 10, maxBet: 100,
+      dealerHitsSoft17: false, deck: [{ rank: 10, suit: 0 }, { rank: 7, suit: 2 }, { rank: 13, suit: 1 }, { rank: 1, suit: 3 }] });
+    engine.startHand(20);
+    sp.session = { ...session, game: 'blackjack', bank: ME, engine, lastState: null };
+  } else if (scenario === '抽鬼牌') {
+    sp.session = { ...session, game: 'oldmaid', lastState: { turn: 'you', cards: '♠2', oppCount: '2', pairs: '24' } };
+  } else if (scenario === '花札') {
+    sp.session = { ...session, game: 'hanafuda', lastState: { stage: 'decide', turn: 'you', yourHand: '♣8', field: '♥8' } };
+  }
 
   const dom = new JSDOM('<main id="panel"></main>', { url: 'http://localhost/' });
   const root = dom.window.document.getElementById('panel')!;
@@ -75,7 +88,17 @@ it('观战是只读视角:牌桌上的跟注按钮不会把动作发给本地牌
   vi.stubGlobal('window', dom.window);
 
   const rpc = world.webUi().invoke!;
-  const calls = vi.fn((method: string, args: unknown[] = []) => rpc('table', method, args));
+  let refresh: () => void = () => { throw new Error('未注册轮询'); };
+  vi.spyOn(dom.window, 'setInterval').mockImplementation((callback) => {
+    refresh = callback as () => void;
+    return 1;
+  });
+  const tick = async () => { refresh(); await new Promise<void>((resolve) => setImmediate(resolve)); };
+  const friends: Array<{ id: string; nickname: string; online: boolean }> = [];
+  const calls = vi.fn(async (method: string, args: unknown[] = []) => {
+    if (scenario === '好友列表' && method === 'online') return { status: 'idle', friends };
+    return rpc('table', method, args);
+  });
   const ctx = {
     pageId: 'world:casino', panelId: 'table', language: 'zh', root, signal: abort.signal,
     invoke: async <T,>(method: string, args?: unknown[]) => await calls(method, args) as T,
@@ -90,6 +113,15 @@ it('观战是只读视角:牌桌上的跟注按钮不会把动作发给本地牌
     modeBtns[1]!.click();
     await wait();
 
+    if (scenario === '好友列表') {
+      for (let i = 0; i < 9; i++) await tick();
+      expect(root.querySelectorAll('.online-friends .lobby-empty')).toHaveLength(1);
+      friends.push({ id: PEER, nickname: '牌友', online: true });
+      await tick();
+      expect(root.querySelectorAll('.online-friends .lobby-empty')).toHaveLength(0);
+      expect(root.querySelectorAll('.friend-row')).toHaveLength(1);
+      return;
+    }
     // 点左侧状态卡进入观战。
     const title = root.querySelector<HTMLElement>('.online-status-title');
     expect(title).not.toBeNull();
@@ -98,14 +130,33 @@ it('观战是只读视角:牌桌上的跟注按钮不会把动作发给本地牌
     expect(root.querySelector('.spectate-bar')).not.toBeNull(); // 已进入观战
     expect(root.textContent).toContain('只读');
 
-    const before = calls.mock.calls.filter((c) => c[0] === 'action').length;
-    const callBtn = [...root.querySelectorAll<HTMLButtonElement>('button')]
-      .find((b) => (b.textContent ?? '').includes('跟注'));
-    expect(callBtn).toBeDefined();
-    callBtn!.click();
-    await wait(30);
-    const after = calls.mock.calls.filter((c) => c[0] === 'action').length;
-    expect(after).toBe(before); // 观战点跟注不发 action
+    expect(root.querySelector('.seatstats, .history, .pickable, .betbuild, .btnrow')).toBeNull();
+    expect([...root.querySelectorAll('button')].every(b => b.closest('.casino-topbar, .spectate-bar'))).toBe(true);
+    if (scenario.startsWith('21 点')) {
+      const bank = scenario === '21 点庄家';
+      expect(root.querySelector('.casino-round')?.textContent).toContain(bank ? '本手你是庄家' : '本手对方坐庄');
+      expect(root.querySelector('.seat-head')?.textContent).toContain(bank ? '我庄家' : '对方庄家');
+      expect(root.querySelector('.delta')?.textContent).toBe(bank ? '-30' : '+30');
+      expect(root.querySelector('.banner.wait')).toBeNull();
+      const felt = root.querySelector('.felt');
+      await tick();
+      expect(root.querySelector('.felt')).toBe(felt);
+    } else {
+      expect(root.querySelector('.spectate-status')?.textContent).toContain('我方 AI');
+      if (scenario === '抽鬼牌') {
+        expect(root.querySelector('.hidden-reveal')).toBeNull();
+        Object.assign(sp.session as object, { lastSettle: { result: 'player', hidden: '♥7' } });
+        await tick();
+        expect(root.querySelector('.hidden-reveal')?.textContent).toContain('♥7');
+        expect(root.querySelector('.banner.win')).not.toBeNull();
+        expect(root.querySelector('.spectate-status')).toBeNull();
+      }
+    }
+    root.querySelector<HTMLButtonElement>('.spectate-bar button')!.click();
+    await tick();
+    expect(root.querySelector('.spectate-bar')).toBeNull();
+    expect(root.querySelector('.online-friends')).not.toBeNull();
+    expect(calls.mock.calls.filter(([method]) => method === 'action')).toHaveLength(0);
   } finally {
     abort.abort();
     vi.unstubAllGlobals();
