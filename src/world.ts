@@ -27,7 +27,7 @@ import { parseOnlineMessage, onlineLine, composeOnlineMessage, ONLINE_GAMES, ONL
 import { RemoteBlackjack } from './remote-blackjack.ts';
 import { RemoteOldMaid } from './remote-oldmaid.ts';
 import { RemoteHoldem, type RemoteHoldemAct } from './remote-holdem.ts';
-import { blackjackHandResult, type BlackjackOutcome } from './games/blackjack/rules.ts';
+import { blackjackActionError, blackjackHandResult, type BlackjackOutcome, type BlackjackPlayerAction } from './games/blackjack/rules.ts';
 import { holdemBettingRange, holdemDisplayedPot, holdemSettlement, holdemWagerError } from './games/holdem/rules.ts';
 import { modelText, readModelLanguage, readOwnerLabel, type ModelText } from './model-text.ts';
 import {
@@ -2528,15 +2528,13 @@ export class CasinoWorld implements World {
       return await this.advanceOrPlay(hand);
     }
     if (action === 'double') {
-      if (hand.cards.length !== 2) return { ok: false, text: mt.doubleTwoCardsOnly };
-      const doubled = hand.bet * 2;
-      if (doubled > this.opts.cfg.maxBet) return { ok: false, text: mt.doubledOverMax(this.opts.cfg.maxBet) };
       const idlerChips = bj.aiRole === 'player' ? this.state!.ai.chips : this.state!.player.chips;
       const otherBets = bj.hands.reduce((sum, h) => sum + h.bet, 0) - hand.bet;
-      if (doubled + otherBets > idlerChips) {
-        return { ok: false, text: mt.doubledOverBalance(doubled + otherBets, idlerChips) };
-      }
-      hand.bet = doubled;
+      const error = blackjackActionError({ action, cards: hand.cards, bet: hand.bet, handCount: bj.hands.length, fromSplit: hand.fromSplit, maxBet: this.opts.cfg.maxBet, availableChips: idlerChips, otherHandBets: otherBets });
+      if (error === 'double-two-cards-only') return { ok: false, text: mt.doubleTwoCardsOnly };
+      if (error === 'double-over-max') return { ok: false, text: mt.doubledOverMax(this.opts.cfg.maxBet) };
+      if (error === 'double-over-balance') return { ok: false, text: mt.doubledOverBalance(hand.bet * 2 + otherBets, idlerChips) };
+      hand.bet *= 2;
       hand.doubled = true;
       hand.cards.push(this.draw());
       hand.stood = true;
@@ -2545,13 +2543,12 @@ export class CasinoWorld implements World {
       return await this.advanceOrPlay(hand);
     }
     if (action === 'split') {
-      if (bj.hands.length > 1) return { ok: false, text: mt.splitOnceOnly };
-      if (hand.cards.length !== 2) return { ok: false, text: mt.splitTwoCardsOnly };
-      if (hand.cards[0]!.rank !== hand.cards[1]!.rank) return { ok: false, text: mt.splitSameRank };
       const idlerChips = bj.aiRole === 'player' ? this.state!.ai.chips : this.state!.player.chips;
-      if (hand.bet * 2 > this.opts.cfg.maxBet * 2 || hand.bet * 2 > idlerChips) {
-        return { ok: false, text: mt.splitOverLimits(hand.bet * 2, idlerChips) };
-      }
+      const error = blackjackActionError({ action, cards: hand.cards, bet: hand.bet, handCount: bj.hands.length, fromSplit: hand.fromSplit, maxBet: this.opts.cfg.maxBet, availableChips: idlerChips });
+      if (error === 'split-once-only') return { ok: false, text: mt.splitOnceOnly };
+      if (error === 'split-two-cards-only') return { ok: false, text: mt.splitTwoCardsOnly };
+      if (error === 'split-same-rank') return { ok: false, text: mt.splitSameRank };
+      if (error === 'split-over-limits') return { ok: false, text: mt.splitOverLimits(hand.bet * 2, idlerChips) };
       const card0 = hand.cards[0]!;
       const card1 = hand.cards[1]!;
       const isAce = card0.rank === 1;
@@ -2575,9 +2572,8 @@ export class CasinoWorld implements World {
       return { ok: true, text: this.actingReceipt() };
     }
     if (action === 'surrender') {
-      if (bj.hands.length > 1 || hand.cards.length !== 2 || hand.fromSplit) {
-        return { ok: false, text: mt.surrenderFreshOnly };
-      }
+      const error = blackjackActionError({ action, cards: hand.cards, bet: hand.bet, handCount: bj.hands.length, fromSplit: hand.fromSplit, maxBet: this.opts.cfg.maxBet, availableChips: 0 });
+      if (error === 'surrender-fresh-only') return { ok: false, text: mt.surrenderFreshOnly };
       hand.outcome = 'surrender';
       hand.stood = true;
       this.notifyAction(mt.ownerSurrendered);

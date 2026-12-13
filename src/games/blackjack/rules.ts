@@ -15,6 +15,48 @@ export interface BlackjackHandResult {
   delta: number;
 }
 
+export type BlackjackPlayerAction = 'double' | 'split' | 'surrender';
+export type BlackjackActionError =
+  | 'double-two-cards-only'
+  | 'double-over-max'
+  | 'double-over-balance'
+  | 'split-once-only'
+  | 'split-two-cards-only'
+  | 'split-same-rank'
+  | 'split-over-limits'
+  | 'surrender-fresh-only';
+
+export interface BlackjackActionCheckInput {
+  action: BlackjackPlayerAction;
+  cards: readonly { rank: number }[];
+  bet: number;
+  handCount: number;
+  fromSplit: boolean;
+  maxBet: number;
+  availableChips: number;
+  otherHandBets?: number;
+}
+
+/** Validate one optional player action without changing the hand or chip ledger. */
+export function blackjackActionError(input: BlackjackActionCheckInput): BlackjackActionError | null {
+  if (input.action === 'double') {
+    if (input.cards.length !== 2) return 'double-two-cards-only';
+    const doubledBet = input.bet * 2;
+    if (doubledBet > input.maxBet) return 'double-over-max';
+    if (doubledBet + (input.otherHandBets ?? 0) > input.availableChips) return 'double-over-balance';
+    return null;
+  }
+  if (input.action === 'split') {
+    if (input.handCount > 1) return 'split-once-only';
+    if (input.cards.length !== 2) return 'split-two-cards-only';
+    if (input.cards[0]!.rank !== input.cards[1]!.rank) return 'split-same-rank';
+    if (input.bet * 2 > input.maxBet * 2 || input.bet * 2 > input.availableChips) return 'split-over-limits';
+    return null;
+  }
+  if (input.handCount > 1 || input.cards.length !== 2 || input.fromSplit) return 'surrender-fresh-only';
+  return null;
+}
+
 /** Resolve one classic blackjack hand without mutating the table or chip ledger. */
 export function blackjackHandResult(input: BlackjackHandResultInput): BlackjackHandResult {
   let outcome = input.initialOutcome ?? 'push';

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { parseOnlineMessage } from '../src/online-protocol.ts';
 import { RemoteBlackjack } from '../src/remote-blackjack.ts';
 import { RemoteHoldem } from '../src/remote-holdem.ts';
-import { blackjackHandResult } from '../src/games/blackjack/rules.ts';
+import { blackjackActionError, blackjackHandResult } from '../src/games/blackjack/rules.ts';
 import { holdemBettingRange, holdemDisplayedPot, holdemSettlement, holdemWagerError } from '../src/games/holdem/rules.ts';
 import { CASINO_TOOL_DECLS, CasinoWorld } from '../src/world.ts';
 import { CASINO } from '../src/definition.ts';
@@ -35,6 +35,28 @@ describe('bug1: handoff 筹码账本允许负数', () => {
     expect(parseOnlineMessage('@casino handoff chips=111:980,222:1020 hands=1')).not.toBeNull();
     expect(parseOnlineMessage('@casino handoff chips=abc:1,222:2 hands=1')).toBeNull();
     expect(parseOnlineMessage('@casino handoff chips=111:1 hands=1')).toBeNull();
+  });
+});
+
+describe('经典 21 点动作校验规则', () => {
+  const base = { cards: [{ rank: 8 }, { rank: 8 }], bet: 20, handCount: 1, fromSplit: false, maxBet: 100, availableChips: 100 };
+
+  it('校验加倍限制与额外分牌下注余额', () => {
+    expect(blackjackActionError({ ...base, action: 'double' })).toBeNull();
+    expect(blackjackActionError({ ...base, action: 'double', cards: [{ rank: 8 }] })).toBe('double-two-cards-only');
+    expect(blackjackActionError({ ...base, action: 'double', bet: 60 })).toBe('double-over-max');
+    expect(blackjackActionError({ ...base, action: 'double', availableChips: 39 })).toBe('double-over-balance');
+    expect(blackjackActionError({ ...base, action: 'double', otherHandBets: 65 })).toBe('double-over-balance');
+  });
+
+  it('校验分牌与投降的手牌条件', () => {
+    expect(blackjackActionError({ ...base, action: 'split' })).toBeNull();
+    expect(blackjackActionError({ ...base, action: 'split', handCount: 2 })).toBe('split-once-only');
+    expect(blackjackActionError({ ...base, action: 'split', cards: [{ rank: 8 }, { rank: 9 }] })).toBe('split-same-rank');
+    expect(blackjackActionError({ ...base, action: 'split', availableChips: 39 })).toBe('split-over-limits');
+    expect(blackjackActionError({ ...base, action: 'surrender' })).toBeNull();
+    expect(blackjackActionError({ ...base, action: 'surrender', fromSplit: true })).toBe('surrender-fresh-only');
+    expect(blackjackActionError({ ...base, action: 'surrender', handCount: 2 })).toBe('surrender-fresh-only');
   });
 });
 
