@@ -98,11 +98,113 @@ async function pair(game: string, engine: RemoteBlackjack | RemoteOldMaid | Remo
     return (world as unknown as { handleOnlineMessage(peer: string, msg: OnlineMessage, at: string): Promise<void> })
       .handleOnlineMessage(world === bank ? PEER : ME, msg!, new Date().toISOString());
   };
-  return { bank, guest, host, sent, replies,
+  const client = (guest as any).starpost.client;
+  client.sendPrivate = async (_: string, line: string) => { replies.push(line); };
+  const tool = async (world: CasinoWorld, args: Record<string, unknown>) =>
+    JSON.parse(await (world as any).handleTool('casino_online', args));
+  return { bank, guest, host, sent, replies, tool,
     receive: (line = sent.at(-1)!) => deliver(guest, line),
     act: (line: string) => deliver(bank, `@casino act ${line}`),
     close: async () => { await guest.stop(); await bank.stop(); } };
 }
+
+describe('联机决策与终局同步', () => {
+  it('21 点重复状态只请求一次，重复和迟到的回复不再要牌，下一次合法要牌仍有效', async () => {
+    const bj = new RemoteBlackjack({ bankChips: 500, playerChips: 500, minBet: 10, maxBet: 100, dealerHitsSoft17: false,
+      deck: [5, 2, 9, 8, 3, 4].map((rank, i) => ({ rank, suit: i % 4 })) });
+    const p = await pair('blackjack', bj);
+    const events: string[] = [];
+    Object.assign(p.guest, { onlineEvent: (_: string, __: string, text: string) => events.push(text) });
+    try {
+      expect((await p.tool(p.bank, { action: 'act', act: 'bet', amount: 20 })).error).toBeTruthy();
+      expect(bj.phase).toBe('awaitBet');
+      await (p.bank as any).bankDealHand();
+      const opening = p.sent.at(-1)!;
+      expect(opening).toContain('trail=1.0');
+      await p.receive(opening); await p.receive(opening);
+      expect(events).toHaveLength(1);
+      events.length = 0;
+      await p.act('bet 20'); await p.receive(); await p.receive(); await p.receive(opening);
+      expect(events).toHaveLength(1);
+      const step = events[0]!.match(/step="([\d.]+)"/)![1];
+      const hit = (s?: string) => p.tool(p.guest, { action: 'act', act: 'hit', step: s });
+      expect((await hit()).error).toBeTruthy();
+      expect((await hit(step)).sent).toBe(true);
+      expect((await hit(step)).error).toBeTruthy();
+      await p.act(p.replies[0]!.slice('@casino act '.length)); await p.receive();
+      expect((await hit(step)).error).toBeTruthy();
+      expect(bj.hand!.playerCards).toHaveLength(3);
+      expect(p.replies).toHaveLength(1);
+      const next = events[1]!.match(/step="([\d.]+)"/)![1];
+      expect((await hit(next)).sent).toBe(true);
+      await p.act(p.replies[1]!.slice('@casino act '.length));
+      expect(bj.hand!.playerCards).toHaveLength(4);
+    } finally { await p.close(); }
+  });
+
+  it('旧版不带流水时仍按原协议发送，被拒后可用新请求重试', async () => {
+    const p = await pair('blackjack', new RemoteBlackjack({ bankChips: 500, playerChips: 500, minBet: 10, maxBet: 100, dealerHitsSoft17: false, deck: bjDeck }));
+    try {
+      await p.receive('@casino hand');
+      const bet = (step: string, amount: number) => p.tool(p.guest, { action: 'act', act: 'bet', amount, step });
+      const first = (await p.tool(p.guest, { action: 'state' })).step;
+      expect((await bet(first, 1)).sent).toBe(true);
+      await p.act('bet 1'); await p.receive();
+      const retry = (await p.tool(p.guest, { action: 'state' })).step;
+      expect(retry).not.toBe(first);
+      expect((await bet(first, 20)).error).toBeTruthy();
+      expect((await bet(retry, 20)).sent).toBe(true);
+      expect(p.replies).toEqual(['@casino act bet 1', '@casino act bet 20']);
+    } finally { await p.close(); }
+  });
+
+  it('第三手两端事件、动态和终局账本一致，兼容旧版引擎的局号', async () => {
+    const bj = new RemoteBlackjack({ bankChips: 500, playerChips: 500, minBet: 10, maxBet: 100, dealerHitsSoft17: false, deck: bjDeck });
+    const p = await pair('blackjack', bj);
+    const events: string[] = [];
+    Object.assign(p.guest, { onlineEvent: (_: string, __: string, text: string) => events.push(text) });
+    try {
+      p.host.handsTotal = 2;
+      (p.guest as any).starpost.session.handsTotal = 2;
+      await p.act('bet 20'); await p.receive(); await p.act('stand');
+      expect(p.sent.at(-1)).toContain('hands=3');
+      await p.receive(p.sent.at(-1)!.replace('hands=3', 'hands=1'));
+      expect(events.at(-1)).toContain('第 3 手');
+      expect(view(p.guest)).toMatchObject({ round: 3, player: { chips: 520 }, ai: { chips: 480 } });
+      expect(view(p.bank)).toMatchObject({ round: 3, player: { chips: 480 }, ai: { chips: 520 } });
+      expect((await p.tool(p.guest, { action: 'state' })).hands).toBe(3);
+    } finally { await p.close(); }
+  });
+
+  it('庄家不能代抽鬼牌，德州非法过牌不返回成功，合法跟注后大盲可加注', async () => {
+    const om = await pair('oldmaid', new RemoteOldMaid({ bankChips: 500, playerChips: 500, stake: 10 }));
+    try { expect((await om.tool(om.bank, { action: 'act', act: 'draw' })).error).toBeTruthy(); }
+    finally { await om.close(); }
+    const hd = new RemoteHoldem({ bigBlind: 10, bankChips: 500, playerChips: 500, streetCap: 100 });
+    const p = await pair('holdem', hd);
+    const prompts: string[] = [];
+    Object.assign(p.guest, { onlineEvent: (_: string, __: string, text: string) => prompts.push(text) });
+    try {
+      await (p.bank as any).bankDealHand();
+      const { step } = await p.tool(p.bank, { action: 'state' });
+      expect(step).toBeTruthy();
+      expect((await p.tool(p.bank, { action: 'act', act: 'check', step })).error).toBeTruthy();
+      expect((await p.tool(p.bank, { action: 'act', act: 'call', step })).applied).toBe(true);
+      await p.receive();
+      expect(prompts.at(-1)).toContain('raise X');
+      expect(prompts.at(-1)).not.toContain('bet X');
+    } finally { await p.close(); }
+  });
+
+  it('零筹码换庄时结束会话，不再发牌和二次结算', async () => {
+    const p = await pair('holdem', new RemoteHoldem({ bigBlind: 10, bankChips: 500, playerChips: 500 }));
+    try {
+      await p.receive(`@casino handoff chips=${ME}:1000,${PEER}:0 hands=1`);
+      expect((await p.tool(p.guest, { action: 'state' })).state).toBe('idle');
+      expect(p.replies.some(line => line.startsWith('@casino settle'))).toBe(false);
+    } finally { await p.close(); }
+  });
+});
 
 describe('观战公开动态', () => {
   it('德州只记成功动作和本街金额，重发与换庄不颠倒旧视角', async () => {
@@ -150,6 +252,36 @@ describe('观战公开动态', () => {
       expect(view(p.guest).activity).toEqual([{ round: 1, self: true, action: 'bet', amount: 20 }]);
       await p.act('stand'); await p.receive(); await p.receive();
       expect(view(p.guest).activity.map((m: any) => m.action)).toEqual(['bet', 'stand', 'win']);
+    } finally { await p.close(); }
+  });
+
+  it('花札不经过最后一帧 state 直接流局时，客座牌面仍与引擎相同', async () => {
+    let k = 11;
+    const hf = new RemoteHanafuda({ bankChips: 500, playerChips: 500,
+      rng: () => (k = (Math.imul(k, 1664525) + 1013904223) >>> 0) / 4294967296 });
+    hf.startHand();
+    const p = await pair('hanafuda', hf);
+    try {
+      const st = hf.state!;
+      let before: string[] = [];
+      for (let i = 0; i < 70 && !st.done; i++) {
+        before = hf.stateParts();
+        const bank = (st.pickOwner ?? st.turn) === 'bank';
+        if (st.pickOwner) bank ? hf.bankPickAt(0) : hf.playerPick(0);
+        else if (st.phase === 'decide') bank ? hf.bankKoikoi() : hf.playerKoikoi();
+        else bank ? hf.bankPlay(0) : hf.playerPlay(0);
+      }
+      expect(st.done).toBe(true);
+      await p.receive(`@casino state ${before.join(' ')}`);
+      await p.receive(`@casino settle ${hf.settleParts()!.join(' ')}`);
+      const v = view(p.guest);
+      expect(v.handCards).toHaveLength(0);
+      expect(v.aiHandCount).toBe(0);
+      expect(v.deckCount).toBe(8);
+      expect(v.fieldCards).toHaveLength(st.field.length);
+      expect(v.aiCollect).toEqual(view(p.bank).playerCollect);
+      expect(v.playerCollect).toEqual(view(p.bank).aiCollect);
+      expect(v.aiCards).toBeUndefined();
     } finally { await p.close(); }
   });
 

@@ -37,7 +37,56 @@ describe('bug1: handoff 筹码账本允许负数', () => {
 });
 
 describe('bug9/bug8: 联机德州单街封顶 + raise 总额语义', () => {
-  it('超过单街封顶的下注被拒(全押豁免除外)', () => {
+  it.each([[200, 100], [100, 200]])('翻牌全押 %i 对 %i，双方只争夺匹配额', (bankChips, playerChips) => {
+    const winners = new Set<string>();
+    for (let seed = 1; seed <= 300; seed++) {
+      let k = seed;
+      const e = new RemoteHoldem({ bigBlind: 10, streetCap: 200, bankChips, playerChips,
+        rng: () => (k = (Math.imul(k, 1664525) + 1013904223) >>> 0) / 4294967296 });
+      e.startHand(); e.bankAct('call'); e.playerAct('check');
+      if (bankChips > playerChips) { e.playerAct('check'); e.bankAct('bet', 190); e.playerAct('call'); }
+      else { e.playerAct('bet', 190); e.bankAct('call'); }
+      const { winner, delta } = e.lastSettle!;
+      winners.add(winner);
+      expect(e.state!.pot).toBe(200);
+      expect(e.state!.seats.bank.committed).toBe(100);
+      expect(e.state!.seats.player.committed).toBe(100);
+      expect(delta).toBe(winner === 'push' ? 0 : winner === 'player' ? 100 : -100);
+      expect(e.chips).toEqual({ bank: bankChips - delta, player: playerChips + delta });
+    }
+    expect(winners.size).toBe(3);
+  });
+  it.each([[5, 100], [100, 3], [4, 10]])('盲注全押 %i 对 %i 平局退回差额', (bankChips, playerChips) => {
+    const deck = [1, 13, 12, 11, 10, 2, 3, 4, 5].map((rank, i) => ({ rank, suit: i < 5 ? 0 : 1 }));
+    const e = new RemoteHoldem({ bigBlind: 10, bankChips, playerChips, deck });
+    e.startHand();
+    expect(e.lastSettle).toMatchObject({ winner: 'push', delta: 0 });
+    expect(e.chips).toEqual({ bank: bankChips, player: playerChips });
+  });
+  it('无筹码不开局，面对全押不能加注', () => {
+    const zero = new RemoteHoldem({ bigBlind: 10, bankChips: 0, playerChips: 100 });
+    expect(() => zero.startHand()).toThrow(/筹码/);
+    expect(zero.state).toBeNull();
+    const e = new RemoteHoldem({ bigBlind: 10, bankChips: 50, playerChips: 200 });
+    e.startHand(); e.bankAct('raise', 50);
+    expect(() => e.playerAct('raise', 100)).toThrow(/全押/);
+    e.playerAct('call');
+    expect(e.state!.pot).toBe(100);
+  });
+  it('大盲可过牌或加注，完整下注后更新最小增量，全押不能突破封顶', () => {
+    const e = new RemoteHoldem({ bigBlind: 10, streetCap: 100, bankChips: 500, playerChips: 500 });
+    e.startHand();
+    expect(() => e.bankAct('raise', 500)).toThrow(/封顶/);
+    e.bankAct('call');
+    expect(() => e.playerAct('bet', 10)).toThrow();
+    e.playerAct('raise', 20); e.bankAct('call');
+    expect(() => e.playerAct('bet', 480)).toThrow(/封顶/);
+    e.playerAct('bet', 50);
+    expect(e.state!.minRaise).toBe(50);
+    expect(() => e.bankAct('raise', 60)).toThrow();
+    e.bankAct('raise', 100);
+  });
+  it('超过单街封顶的下注被拒', () => {
     const e = new RemoteHoldem({ bigBlind: 10, streetCap: 200, bankChips: 1000, playerChips: 1000 });
     e.startHand();
     e.bankAct('call'); // 小盲补齐
@@ -104,7 +153,15 @@ describe('bug4: 观战 21 点点数用 handValue(A/JQK 正确)', () => {
   });
 });
 
-describe('bug5: casino_online act enum 覆盖三游戏', () => {
+describe('bug5: casino_online act enum 覆盖四游戏', () => {
+  it('工具声明允许花札和决策步骤，但不把成对当成主动动作', () => {
+    const props = (CASINO_TOOL_DECLS.find(t => t.name === 'casino_online')!.parameters as any).properties;
+    expect(props.game.enum).toContain('hanafuda');
+    expect(props.act.enum).toEqual(expect.arrayContaining(['play', 'pick', 'koikoi', 'yame']));
+    expect(props.act.enum).not.toContain('pair');
+    expect(props.index.type).toBe('integer');
+    expect(props.step.type).toBe('string');
+  });
   it('act 的 enum 含 draw/fold/check/call/raise', () => {
     const decl = CASINO_TOOL_DECLS.find((t) => t.name === 'casino_online')!;
     const actEnum = (decl.parameters as any).properties.act.enum as string[];

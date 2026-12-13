@@ -4,10 +4,13 @@ export const ONLINE_GAMES: readonly OnlineGame[] = ['blackjack', 'oldmaid', 'hol
 export const ONLINE_PREFIX = '@casino';
 
 // 观战动态只允许公开动作、下注金额和下注街。牌码、选择序号和自由文本均不进入流水。
-const moves = {
-  blackjack: ['bet', 'hit', 'stand', 'double'], oldmaid: ['draw', 'pair'],
+export const ONLINE_ACTS = {
+  blackjack: ['bet', 'hit', 'stand', 'double'], oldmaid: ['draw'],
   holdem: ['fold', 'check', 'call', 'bet', 'raise'], hanafuda: ['play', 'pick', 'koikoi', 'yame'],
-} as const;
+} as const satisfies Record<OnlineGame, readonly string[]>;
+export const ONLINE_MOVES: readonly string[] = [...new Set(Object.values(ONLINE_ACTS).flat())];
+// 成对是抽牌后的公开结果，不是可由 AI 请求的动作。
+const moves = { ...ONLINE_ACTS, oldmaid: [...ONLINE_ACTS.oldmaid, 'pair'] } as const;
 const streets = ['preflop', 'flop', 'turn', 'river'] as const;
 export type PublicMove = typeof moves[OnlineGame][number];
 export interface TableActivity {
@@ -104,7 +107,7 @@ export function parseOnlineMessage(text: string): OnlineMessage | null {
     if (!bare.length) return null;
     // 四游戏全动作集(21点:bet/hit/stand/double;抽鬼牌:draw;德州:fold/check/call/bet/raise;
     // 花札:play/pick(带 index)、koikoi、yame=收手)——世界层按当前会话游戏校验,解析层只做形态校验。
-    if (!['bet', 'hit', 'stand', 'double', 'draw', 'fold', 'check', 'call', 'raise', 'play', 'pick', 'koikoi', 'yame'].includes(bare[0]!)) return null;
+    if (!ONLINE_MOVES.includes(bare[0]!)) return null;
     if ((bare[0] === 'bet' || bare[0] === 'raise' || bare[0] === 'play' || bare[0] === 'pick') && (bare.length !== 2 || !/^\d+$/.test(bare[1] ?? ''))) return null;
     if (bare[0] !== 'bet' && bare[0] !== 'raise' && bare[0] !== 'play' && bare[0] !== 'pick' && bare.length !== 1) return null;
   } else if (action === 'hand') {

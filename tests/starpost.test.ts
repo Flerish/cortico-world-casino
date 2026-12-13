@@ -419,6 +419,10 @@ describe('双 world 联机对局(主机权威)', () => {
   }
   async function tool(world: CasinoWorld, args: Record<string, unknown>): Promise<any> {
     const world2 = world as unknown as { handleTool: (n: string, a: Record<string, unknown>) => Promise<string> };
+    if (args.action === 'act') {
+      const state = JSON.parse(await world2.handleTool('casino_online', { action: 'state' }));
+      args = { step: state.step, ...args };
+    }
     return JSON.parse(await world2.handleTool('casino_online', args));
   }
   const poll = (world: CasinoWorld) => (world as unknown as { starpostPoll: () => Promise<void> }).starpostPoll();

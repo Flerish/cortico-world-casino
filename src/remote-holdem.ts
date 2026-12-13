@@ -72,6 +72,7 @@ export class RemoteHoldem {
   /** 开一手:按钮轮换、发底牌、自动盲注;盲注阶段全押直接发完摊牌。 */
   startHand(): void {
     if (this.state && !this.state.done) throw new Error('上一手还没结束');
+    if (this.chips.bank <= 0 || this.chips.player <= 0) throw new Error('筹码耗尽，无法开新手');
     this.lastSettle = null;
     const button: 'bank' | 'player' = this.handsPlayed % 2 === 0 ? 'bank' : 'player'; // 按钮每手轮换
     const bb = this.opts.bigBlind;
@@ -118,6 +119,7 @@ export class RemoteHoldem {
     if (st.turn !== who) throw new Error('现在不是你的行动回合');
     const seat = this.seat(who);
     if (seat.folded) throw new Error('你已经弃牌');
+    if (this.seat(this.other(who)).allIn && act !== 'call' && act !== 'fold') throw new Error('对方已全押，只能跟注或弃牌');
     const toCall = st.currentBet - seat.street;
     const cap = this.cap();
     const commit = (n: number): void => {
@@ -129,7 +131,7 @@ export class RemoteHoldem {
     switch (act) {
       case 'fold': {
         seat.folded = true;
-        this.settleFold(this.other(who), `${who === 'player' ? '闲家' : '庄家'}弃牌`);
+        this.settle(this.other(who), `${who === 'player' ? '闲家' : '庄家'}弃牌`);
         return;
       }
       case 'check': {
@@ -142,26 +144,28 @@ export class RemoteHoldem {
         break;
       }
       case 'bet': {
-        if (toCall > 0) throw new Error('有人已下注,应跟注或加注');
+        if (st.currentBet > 0) throw new Error('本街已有下注，请使用加注');
         if (!Number.isSafeInteger(amount) || (amount as number) <= 0) throw new Error('下注需为正整数金额');
         const a = amount as number;
-        // 单街封顶(与本地一致);全押豁免:筹码不足封顶时允许直接全押。
-        if (a > cap && a < seat.chips) throw new Error(`单街下注封顶 ${cap}`);
+        if (a > cap) throw new Error(`单街下注封顶 ${cap}`);
+        if (a > seat.chips) throw new Error('下注超过可用筹码');
         // 全押豁免:筹码不足最小加注额时,允许直接全押(否则玩家被锁死无法操作)。
         if (a < seat.chips && a < st.minRaise) throw new Error(`下注至少 ${st.minRaise},筹码不足时可直接全押 ${seat.chips}`);
         commit(a);
-        st.currentBet = Math.max(st.currentBet, seat.street);
+        st.currentBet = seat.street;
+        st.minRaise = Math.max(this.opts.bigBlind, a);
         st.acted[this.other(who)] = false;
         break;
       }
       case 'raise': {
-        if (toCall <= 0) throw new Error('无人下注,应下注(bet)');
+        if (st.currentBet === 0) throw new Error('无人下注,应下注(bet)');
         if (!Number.isSafeInteger(amount) || (amount as number) <= 0) throw new Error('加注需为正整数金额');
         // amount 语义与本地德州一致:本街投入到的总额(target),而非"跟注之外再加多少"。
         const target = amount as number;
         const minTo = st.currentBet + st.minRaise;
         if (target <= st.currentBet) throw new Error(`加注须高于当前注 ${st.currentBet}(至少到 ${minTo})`);
-        if (target > cap && target < seat.street + seat.chips) throw new Error(`单街加注封顶 ${cap}`);
+        if (target > cap) throw new Error(`单街加注封顶 ${cap}`);
+        if (target > seat.street + seat.chips) throw new Error('加注超过可用筹码');
         // 全押豁免:目标额恰好押光自己筹码且不足常规最小加注时放行。
         const shortAllIn = target === seat.street + seat.chips && target < minTo;
         if (target < minTo && !shortAllIn) throw new Error(`加注至少到 ${minTo},筹码不足时可直接全押`);
@@ -186,14 +190,7 @@ export class RemoteHoldem {
     const bothAllIn = bank.allIn && player.allIn;
     const shortAllIn = (bank.allIn && bank.street < st.currentBet) || (player.allIn && player.street < st.currentBet);
     if (bothAllIn || shortAllIn) {
-      // 全押不足当前注:把未跟齐部分退回另一方。
-      if (shortAllIn) {
-        const allInStreet = bank.allIn ? bank.street : player.street;
-        const other = bank.allIn ? player : bank;
-        const refund = st.currentBet - allInStreet;
-        if (refund > 0) { other.chips += refund; other.street -= refund; st.pot -= refund; }
-        st.currentBet = allInStreet;
-      }
+      // 与盲注全押共用结算入口，按实际投入退还差额。
       this.runOut('全押摊牌');
       return;
     }
@@ -236,29 +233,26 @@ export class RemoteHoldem {
     const bankRank = bestPokerHand([...st.hole.bank, ...st.community]).rank;
     const playerRank = bestPokerHand([...st.hole.player, ...st.community]).rank;
     const cmp = comparePokerHands(playerRank, bankRank);
-    const pot = st.pot;
-    let winner: 'player' | 'bank' | 'push';
-    if (cmp > 0) { winner = 'player'; st.seats.player.chips += pot; }
-    else if (cmp < 0) { winner = 'bank'; st.seats.bank.chips += pot; }
-    else {
-      winner = 'push';
-      const half = Math.floor(pot / 2);
-      st.seats.player.chips += half;
-      st.seats.bank.chips += pot - half;
-    }
-    st.done = true;
-    this.handsPlayed++;
-    this.chips.bank = st.seats.bank.chips;
-    this.chips.player = st.seats.player.chips;
-    const delta = st.seats.player.chips - st.startChips.player;
-    this.lastSettle = { winner, delta, reason, playerChips: this.chips.player, bankChips: this.chips.bank };
+    this.settle(cmp > 0 ? 'player' : cmp < 0 ? 'bank' : 'push', reason);
   }
 
-  /** 弃牌结算:胜者收整池。 */
-  private settleFold(winner: 'bank' | 'player', reason: string): void {
+  /** 两人桌前几街已跟齐，差额只在最后一街。先退未成交额，再分配成交池。 */
+  private settle(winner: 'bank' | 'player' | 'push', reason: string): void {
     const st = this.state!;
-    const pot = st.pot;
-    st.seats[winner].chips += pot;
+    const { bank, player } = st.seats;
+    const matched = Math.min(bank.committed, player.committed);
+    for (const seat of [bank, player]) {
+      const refund = seat.committed - matched;
+      seat.chips += refund;
+      seat.street -= refund;
+      seat.committed = matched;
+      if (refund > 0) seat.allIn = false;
+      if (winner === 'push') seat.chips += matched;
+    }
+    st.turn = null;
+    st.currentBet = bank.street;
+    st.pot = 2 * matched;
+    if (winner !== 'push') st.seats[winner].chips += st.pot;
     st.done = true;
     this.handsPlayed++;
     this.chips.bank = st.seats.bank.chips;
@@ -275,6 +269,24 @@ export class RemoteHoldem {
 
   get bet(): number { return this.state?.currentBet ?? 0; }
 
+  /** 由同一份本机视角生成提示，大盲不欠注时仍属于加注。 */
+  static actionHint(kv: Record<string, string>): string {
+    const call = Number(kv.toCall ?? 0);
+    const paid = Number(kv.myStreet ?? 0);
+    const current = paid + call;
+    const allIn = paid + Number(kv.myChips ?? 0);
+    const cap = Number(kv.cap) > 0 ? Number(kv.cap) : Infinity;
+    const max = Math.min(cap, allIn);
+    const min = current + Number(kv.minRaise ?? 0);
+    const actions = [call > 0 ? 'call(跟注)' : 'check(过牌)'];
+    if (kv.oppAllIn !== 'true' && max > current && (max >= min || max === allIn)) {
+      const amount = max < min ? `仅全押 ${max}` : `${min}–${max}`;
+      actions.push(current > 0 ? `raise X(本街总投入到 X，${amount})` : `bet X(下注 ${amount})`);
+    }
+    actions.push('fold(弃牌)');
+    return actions.join(' / ');
+  }
+
   /** 闲家视角 state 参数体:底牌、公共牌、池、需跟、街、轮到谁。 */
   stateParts(): string[] {
     const st = this.state;
@@ -289,6 +301,7 @@ export class RemoteHoldem {
       `oppChips=${st.seats.bank.chips}`,
       `myCommitted=${st.seats.player.committed}`,
       `oppCommitted=${st.seats.bank.committed}`,
+      `cap=${this.opts.streetCap ?? 0}`,
       // 本街投入(不含前几街):客座端要用它把 toCall 还原成"本街注额",否则最小加注/全押目标偏低。
       `myStreet=${st.seats.player.street}`,
       `oppStreet=${st.seats.bank.street}`,
@@ -316,6 +329,9 @@ export class RemoteHoldem {
       `oppChips=${st.seats.player.chips}`,
       `myCommitted=${st.seats.bank.committed}`,
       `oppCommitted=${st.seats.player.committed}`,
+      `myStreet=${st.seats.bank.street}`,
+      `oppStreet=${st.seats.player.street}`,
+      `cap=${this.opts.streetCap ?? 0}`,
       `myFolded=${st.seats.bank.folded}`,
       `oppFolded=${st.seats.player.folded}`,
       `myAllIn=${st.seats.bank.allIn}`,
@@ -329,7 +345,7 @@ export class RemoteHoldem {
   settleParts(): string[] | null {
     if (!this.lastSettle || !this.state) return null;
     const s = this.lastSettle;
-    return [`result=${s.winner}`, `delta=${s.delta >= 0 ? '+' : ''}${s.delta}`, `chips=${s.bankChips}:${s.playerChips}`, `hands=${this.handsPlayed}`, `dealer=${this.state.street === 'showdown' ? this.state.hole.bank.map((c) => formatCard(c)).join(',') : 'none'}`, `hole=${this.state.hole.player.map((c) => formatCard(c)).join(',')}`, `board=${this.state.community.map((c) => formatCard(c)).join(',') || 'none'}`, `reason=${encodeURIComponent(s.reason)}`];
+    return [`result=${s.winner}`, `delta=${s.delta >= 0 ? '+' : ''}${s.delta}`, `chips=${s.bankChips}:${s.playerChips}`, `hands=${this.handsPlayed}`, `dealer=${this.state.street === 'showdown' ? this.state.hole.bank.map((c) => formatCard(c)).join(',') : 'none'}`, ...this.stateParts(), `reason=${encodeURIComponent(s.reason)}`];
   }
 
   handDetail(): string {

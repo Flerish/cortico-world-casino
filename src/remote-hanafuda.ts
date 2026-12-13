@@ -444,7 +444,7 @@ export class RemoteHanafuda {
   settleParts(): string[] | null {
     if (!this.lastSettle) return null;
     const s = this.lastSettle;
-    return [`result=${s.winner}`, `delta=${s.delta >= 0 ? '+' : ''}${s.delta}`, `chips=${s.bankChips}:${s.playerChips}`, `hands=${this.handsPlayed}`, `score=${s.score}`, `reason=${encodeURIComponent(s.reason)}`, `recap=${encodeURIComponent(this.keyLog.join(' → ') || '平静的一局')}`];
+    return [`result=${s.winner}`, `delta=${s.delta >= 0 ? '+' : ''}${s.delta}`, `chips=${s.bankChips}:${s.playerChips}`, `hands=${this.handsPlayed}`, `score=${s.score}`, `reason=${encodeURIComponent(s.reason)}`, `recap=${encodeURIComponent(this.keyLog.join(' → ') || '平静的一局')}`, ...this.stateParts()];
   }
 
   handDetail(): string {
