@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { parseOnlineMessage } from '../src/online-protocol.ts';
 import { RemoteBlackjack } from '../src/remote-blackjack.ts';
 import { RemoteHoldem } from '../src/remote-holdem.ts';
-import { blackjackActionError, blackjackHandResult, blackjackInsuranceError, blackjackOpeningDisposition } from '../src/games/blackjack/rules.ts';
+import { blackjackActionError, blackjackBetError, blackjackHandResult, blackjackInsuranceError, blackjackOpeningDisposition } from '../src/games/blackjack/rules.ts';
 import { holdemBettingRange, holdemDisplayedPot, holdemSettlement, holdemWagerError } from '../src/games/holdem/rules.ts';
 import { CASINO_TOOL_DECLS, CasinoWorld } from '../src/world.ts';
 import { CASINO } from '../src/definition.ts';
@@ -35,6 +35,16 @@ describe('bug1: handoff 筹码账本允许负数', () => {
     expect(parseOnlineMessage('@casino handoff chips=111:980,222:1020 hands=1')).not.toBeNull();
     expect(parseOnlineMessage('@casino handoff chips=abc:1,222:2 hands=1')).toBeNull();
     expect(parseOnlineMessage('@casino handoff chips=111:1 hands=1')).toBeNull();
+  });
+});
+
+describe('经典 21 点下注校验规则', () => {
+  it('区分非法金额、低于最低额、超过上限和余额不足', () => {
+    expect(blackjackBetError(Number.NaN, 10, 100, 100)).toBe('invalid-amount');
+    expect(blackjackBetError(9, 10, 100, 100)).toBe('under-minimum');
+    expect(blackjackBetError(101, 10, 100, 200)).toBe('over-maximum');
+    expect(blackjackBetError(50, 10, 100, 49)).toBe('over-balance');
+    expect(blackjackBetError(50, 10, 100, 50)).toBeNull();
   });
 });
 

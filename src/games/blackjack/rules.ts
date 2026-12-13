@@ -18,6 +18,15 @@ export interface BlackjackHandResult {
 export type BlackjackPlayerAction = 'double' | 'split' | 'surrender';
 export type BlackjackInsuranceError = 'invalid-amount' | 'over-limit' | 'over-balance';
 export type BlackjackOpeningDisposition = 'settle' | 'insurance' | 'player-action';
+export type BlackjackBetError = 'invalid-amount' | 'under-minimum' | 'over-maximum' | 'over-balance';
+
+export function blackjackBetError(amount: number, minBet: number, maxBet: number, availableChips: number): BlackjackBetError | null {
+  if (!Number.isFinite(amount)) return 'invalid-amount';
+  if (amount < minBet) return 'under-minimum';
+  if (amount > maxBet) return 'over-maximum';
+  if (amount > availableChips) return 'over-balance';
+  return null;
+}
 
 export function blackjackOpeningDisposition(playerNatural: boolean, dealerUpRank: number, dealerNatural: boolean): BlackjackOpeningDisposition {
   if (playerNatural || (dealerUpRank > 9 && dealerNatural)) return 'settle';

@@ -27,7 +27,7 @@ import { parseOnlineMessage, onlineLine, composeOnlineMessage, ONLINE_GAMES, ONL
 import { RemoteBlackjack } from './remote-blackjack.ts';
 import { RemoteOldMaid } from './remote-oldmaid.ts';
 import { RemoteHoldem, type RemoteHoldemAct } from './remote-holdem.ts';
-import { blackjackActionError, blackjackHandResult, blackjackInsuranceError, blackjackOpeningDisposition, type BlackjackOutcome } from './games/blackjack/rules.ts';
+import { blackjackActionError, blackjackBetError, blackjackHandResult, blackjackInsuranceError, blackjackOpeningDisposition, type BlackjackOutcome } from './games/blackjack/rules.ts';
 import { holdemBettingRange, holdemDisplayedPot, holdemSettlement, holdemWagerError } from './games/holdem/rules.ts';
 import { modelText, readModelLanguage, readOwnerLabel, type ModelText } from './model-text.ts';
 import {
@@ -4198,12 +4198,13 @@ export class CasinoWorld implements World {
   /** 校验下注:整数、范围内、不超过闲家自己的余额——赔付把庄家打成负数是可以接受的。 */
   private readBet(raw: unknown): number | string {
     const bet = Math.floor(Number(raw));
-    if (!Number.isFinite(bet)) return this.mt().betNotInteger(JSON.stringify(raw ?? null));
     const state = this.state!;
     const idlerChips = state.blackjack!.aiRole === 'player' ? state.ai.chips : state.player.chips;
-    if (bet < this.opts.cfg.minBet) return this.mt().minBetIs(this.opts.cfg.minBet);
-    if (bet > this.opts.cfg.maxBet) return this.mt().maxBetIs(this.opts.cfg.maxBet);
-    if (bet > idlerChips) return this.mt().cannotAffordBet(idlerChips, bet);
+    const error = blackjackBetError(bet, this.opts.cfg.minBet, this.opts.cfg.maxBet, idlerChips);
+    if (error === 'invalid-amount') return this.mt().betNotInteger(JSON.stringify(raw ?? null));
+    if (error === 'under-minimum') return this.mt().minBetIs(this.opts.cfg.minBet);
+    if (error === 'over-maximum') return this.mt().maxBetIs(this.opts.cfg.maxBet);
+    if (error === 'over-balance') return this.mt().cannotAffordBet(idlerChips, bet);
     return bet;
   }
 
