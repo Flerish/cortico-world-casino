@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { parseOnlineMessage } from '../src/online-protocol.ts';
 import { RemoteBlackjack } from '../src/remote-blackjack.ts';
 import { RemoteHoldem } from '../src/remote-holdem.ts';
-import { blackjackActionError, blackjackHandResult, blackjackInsuranceError } from '../src/games/blackjack/rules.ts';
+import { blackjackActionError, blackjackHandResult, blackjackInsuranceError, blackjackOpeningDisposition } from '../src/games/blackjack/rules.ts';
 import { holdemBettingRange, holdemDisplayedPot, holdemSettlement, holdemWagerError } from '../src/games/holdem/rules.ts';
 import { CASINO_TOOL_DECLS, CasinoWorld } from '../src/world.ts';
 import { CASINO } from '../src/definition.ts';
@@ -35,6 +35,15 @@ describe('bug1: handoff 筹码账本允许负数', () => {
     expect(parseOnlineMessage('@casino handoff chips=111:980,222:1020 hands=1')).not.toBeNull();
     expect(parseOnlineMessage('@casino handoff chips=abc:1,222:2 hands=1')).toBeNull();
     expect(parseOnlineMessage('@casino handoff chips=111:1 hands=1')).toBeNull();
+  });
+});
+
+describe('经典 21 点开局处置规则', () => {
+  it('优先处理闲家天然牌或庄家明牌 10 点以上的天然牌，再决定保险阶段', () => {
+    expect(blackjackOpeningDisposition(true, 1, false)).toBe('settle');
+    expect(blackjackOpeningDisposition(false, 10, true)).toBe('settle');
+    expect(blackjackOpeningDisposition(false, 1, false)).toBe('insurance');
+    expect(blackjackOpeningDisposition(false, 9, true)).toBe('player-action');
   });
 });
 

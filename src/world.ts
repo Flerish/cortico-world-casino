@@ -27,7 +27,7 @@ import { parseOnlineMessage, onlineLine, composeOnlineMessage, ONLINE_GAMES, ONL
 import { RemoteBlackjack } from './remote-blackjack.ts';
 import { RemoteOldMaid } from './remote-oldmaid.ts';
 import { RemoteHoldem, type RemoteHoldemAct } from './remote-holdem.ts';
-import { blackjackActionError, blackjackHandResult, blackjackInsuranceError, type BlackjackOutcome } from './games/blackjack/rules.ts';
+import { blackjackActionError, blackjackHandResult, blackjackInsuranceError, blackjackOpeningDisposition, type BlackjackOutcome } from './games/blackjack/rules.ts';
 import { holdemBettingRange, holdemDisplayedPot, holdemSettlement, holdemWagerError } from './games/holdem/rules.ts';
 import { modelText, readModelLanguage, readOwnerLabel, type ModelText } from './model-text.ts';
 import {
@@ -2632,7 +2632,8 @@ export class CasinoWorld implements World {
     const idlerNatural = handValue(bj.hands[0]!.cards).natural;
     const dealerNatural = handValue(bj.dealerCards).natural;
     const upcard = bj.dealerCards[0]!;
-    if (idlerNatural || (upcard.rank > 9 && dealerNatural)) {
+    const opening = blackjackOpeningDisposition(idlerNatural, upcard.rank, dealerNatural);
+    if (opening === 'settle') {
       bj.holeRevealed = true;
       // 先离开 betting 阶段:停顿期间重复下注会导致双重结算。
       bj.phase = 'playerActing';
@@ -2645,7 +2646,7 @@ export class CasinoWorld implements World {
       if (this.state?.blackjack !== bj || this.state?.game !== 'blackjack') return mt.returnedToLobby;
       return this.settle();
     }
-    if (upcard.rank === 1) {
+    if (opening === 'insurance') {
       bj.phase = 'insurance';
       // AI 当闲家时必须被叫到,否则它会卡在保险阶段(催一下是兜底,不是正常路径)。
       if (bj.aiRole === 'player') this.notifyInsuranceTurn();
