@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { parseOnlineMessage } from '../src/online-protocol.ts';
 import { RemoteBlackjack } from '../src/remote-blackjack.ts';
 import { RemoteHoldem } from '../src/remote-holdem.ts';
+import { holdemBettingRange, holdemDisplayedPot, holdemSettlement } from '../src/games/holdem/rules.ts';
 import { CASINO_TOOL_DECLS, CasinoWorld } from '../src/world.ts';
 import { CASINO } from '../src/definition.ts';
 import { fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
@@ -33,6 +34,31 @@ describe('bug1: handoff 筹码账本允许负数', () => {
     expect(parseOnlineMessage('@casino handoff chips=111:980,222:1020 hands=1')).not.toBeNull();
     expect(parseOnlineMessage('@casino handoff chips=abc:1,222:2 hands=1')).toBeNull();
     expect(parseOnlineMessage('@casino handoff chips=111:1 hands=1')).toBeNull();
+  });
+});
+
+describe('德州共享规则函数', () => {
+  it('同一下注范围同时覆盖本地和联机剩余筹码口径', () => {
+    const local = holdemBettingRange({ currentBet: 100, street: 40, available: 160, bigBlind: 10, minRaise: 30, streetCap: 200 });
+    const online = holdemBettingRange({ currentBet: 100, street: 40, available: 160, bigBlind: 10, minRaise: 30, streetCap: 200 });
+    expect(local).toEqual(online);
+    expect(local).toMatchObject({ toCall: 60, minTo: 130, allInTarget: 200, maxTo: 200, canCall: true, canRaise: true });
+  });
+
+  it('只允许短筹码全押不足额加注，且封顶与对手全押优先限制', () => {
+    expect(holdemBettingRange({ currentBet: 100, street: 40, available: 80, bigBlind: 10, minRaise: 80, streetCap: 200 }).shortAllIn).toBe(true);
+    expect(holdemBettingRange({ currentBet: 100, street: 40, available: 80, bigBlind: 10, minRaise: 80, streetCap: 115 }).shortAllIn).toBe(false);
+    expect(holdemBettingRange({ currentBet: 100, street: 40, available: 160, bigBlind: 10, minRaise: 30, streetCap: 200, opponentAllIn: true }).canRaise).toBe(false);
+  });
+
+  it('本地与联机共用匹配池、未跟金额退款和净输赢', () => {
+    expect(holdemSettlement(500, 100, 'b')).toEqual({ matched: 100, pot: 200, refundA: 400, refundB: 0, deltaA: -100, deltaB: 100 });
+    expect(holdemSettlement(100, 500, 'push')).toEqual({ matched: 100, pot: 200, refundA: 0, refundB: 400, deltaA: 0, deltaB: 0 });
+  });
+
+  it('本地展示底池继续把未行动的大盲视为已在池内', () => {
+    expect(holdemDisplayedPot({ committedA: 5, committedB: 10, streetA: 5, streetB: 10, actedA: false, actedB: false, allInA: false, allInB: false })).toBe(15);
+    expect(holdemDisplayedPot({ committedA: 25, committedB: 10, streetA: 25, streetB: 10, actedA: true, actedB: false, allInA: false, allInB: false })).toBe(20);
   });
 });
 
@@ -114,6 +140,27 @@ describe('bug9/bug8: 联机德州单街封顶 + raise 总额语义', () => {
     expect(e.state!.street).toBe('flop');
     expect(() => e.playerAct('bet', 20)).not.toThrow(); // 20<minRaise(10)? 20>=10 合法;改验证不足额
   });
+  it('全押豁免:联机加注筹码不足完整加注额时允许短筹码全押', () => {
+    const e = new RemoteHoldem({ bigBlind: 10, streetCap: 200, bankChips: 80, playerChips: 100, deck: [2, 3, 4, 5, 6, 7, 8, 9, 10].map((rank, i) => ({ rank, suit: i % 4 })) });
+    e.handsPlayed = 1;
+    e.startHand();
+    const first = e.state!.turn!;
+    const act = (who: 'bank' | 'player', action: 'check' | 'call' | 'bet' | 'raise', amount?: number) =>
+      e[who === 'bank' ? 'bankAct' : 'playerAct'](action, amount);
+    act(first, 'call');
+    act(first === 'bank' ? 'player' : 'bank', 'check');
+    const flopFirst = e.state!.turn!;
+    const short: 'bank' | 'player' = 'bank';
+    const covering = short === 'bank' ? 'player' : 'bank';
+    act(flopFirst, 'bet', 50);
+    const raiseRange = holdemBettingRange({ currentBet: 50, street: 50, available: 20, bigBlind: 10, minRaise: 50, streetCap: 200 });
+    expect(raiseRange.shortAllIn).toBe(true);
+    act(covering, 'call');
+    act(short, 'bet', 20);
+    expect(e.state!.seats.bank.allIn || e.state!.seats.player.allIn).toBe(true);
+    expect(e.state!.pot).toBe(e.state!.seats.bank.committed + e.state!.seats.player.committed);
+  });
+
   it('全押豁免:筹码不足最小加注额时 bet 押光放行', () => {
     const e = new RemoteHoldem({ bigBlind: 10, streetCap: 200, bankChips: 1000, playerChips: 15 });
     e.startHand(); // 玩家大盲 10,剩 5

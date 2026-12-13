@@ -27,6 +27,7 @@ import { parseOnlineMessage, onlineLine, composeOnlineMessage, ONLINE_GAMES, ONL
 import { RemoteBlackjack } from './remote-blackjack.ts';
 import { RemoteOldMaid } from './remote-oldmaid.ts';
 import { RemoteHoldem, type RemoteHoldemAct } from './remote-holdem.ts';
+import { holdemBettingRange, holdemDisplayedPot, holdemSettlement } from './games/holdem/rules.ts';
 import { modelText, readModelLanguage, readOwnerLabel, type ModelText } from './model-text.ts';
 import {
   freshHanafudaDeck,
@@ -3351,14 +3352,16 @@ export class CasinoWorld implements World {
    */
   private holdemMatchedPot(): number {
     const h = this.state!.holdem!;
-    const total = h.ai.committed + h.player.committed;
-    const high = Math.max(h.ai.street, h.player.street);
-    const low = Math.min(h.ai.street, h.player.street);
-    const owed = high - low;
-    if (owed <= 0) return total;
-    const highSide = h.ai.street >= h.player.street ? h.ai : h.player;
-    const lowSide = highSide === h.ai ? h.player : h.ai;
-    return total - ((highSide.acted || lowSide.allIn) ? owed : 0);
+    return holdemDisplayedPot({
+      committedA: h.ai.committed,
+      committedB: h.player.committed,
+      streetA: h.ai.street,
+      streetB: h.player.street,
+      actedA: h.ai.acted,
+      actedB: h.player.acted,
+      allInA: h.ai.allIn,
+      allInB: h.player.allIn,
+    });
   }
 
   private toolHoldemAct(args: Record<string, unknown>): Promise<string> {
@@ -3508,14 +3511,21 @@ export class CasinoWorld implements World {
     const phaseName = mt.holdemPhaseName[h.phase] ?? '';
     const other: 'ai' | 'player' = h.button === 'ai' ? 'player' : 'ai';
     const otherSeat = other === 'ai' ? h.ai : h.player;
-    const minTo = h.currentBet > 0 ? h.currentBet + h.minRaise : this.holdemBlinds().bb;
-    const allinTo = h.ai.street + this.holdemAvail(h.ai, 'ai');
+    const range = holdemBettingRange({
+      currentBet: h.currentBet,
+      street: h.ai.street,
+      available: this.holdemAvail(h.ai, 'ai'),
+      bigBlind: this.holdemBlinds().bb,
+      minRaise: h.minRaise,
+      streetCap: cap,
+      opponentAllIn: otherSeat.allIn,
+    });
     const text = otherSeat.allIn
       ? mt.holdemTurnNotifyFaceAllin(h.round, phaseName, pot, toCall)
-      : minTo <= cap
-        ? mt.holdemTurnNotify(h.round, phaseName, pot, toCall, minTo)
-        : allinTo > h.currentBet && allinTo <= cap
-          ? mt.holdemTurnNotifyAllinOnly(h.round, phaseName, pot, toCall, allinTo)
+      : range.canBet || range.canRaise
+        ? mt.holdemTurnNotify(h.round, phaseName, pot, toCall, range.minTo)
+        : range.shortAllIn
+          ? mt.holdemTurnNotifyAllinOnly(h.round, phaseName, pot, toCall, range.allInTarget)
           : mt.holdemTurnNotifyRaiseClosed(h.round, phaseName, pot, toCall, cap);
     void this.host?.pushEvent({
       type: 'holdem.turn',
@@ -3554,10 +3564,19 @@ export class CasinoWorld implements World {
     const otherSeat = other === 'ai' ? h.ai : h.player;
     const ownerLabel = actor === 'ai' ? mt.historyDealerYou : mt.historyDealerOwner;
     const action = String(args.action ?? '');
-    const toCall = h.currentBet - seat.street;
     const avail = this.holdemAvail(seat, actor);
     const cap = this.opts.cfg.maxBet;
     const { bb } = this.holdemBlinds();
+    const range = holdemBettingRange({
+      currentBet: h.currentBet,
+      street: seat.street,
+      available: avail,
+      bigBlind: bb,
+      minRaise: h.minRaise,
+      streetCap: cap,
+      opponentAllIn: otherSeat.allIn,
+    });
+    const toCall = range.toCall;
 
     const actText = (allin: boolean, suffix: string): string => {
       const mark = allin ? mt.holdemAllInMark : '';
@@ -3602,7 +3621,7 @@ export class CasinoWorld implements World {
       const amount = Math.floor(Number(args.amount ?? NaN));
       if (!Number.isFinite(amount)) return { ok: false, text: mt.holdemBetNotInteger(JSON.stringify(args.amount ?? null)) };
       if (action === 'bet') {
-        if (amount < bb && amount < avail) return { ok: false, text: mt.holdemBetTooSmall(bb) };
+        if (amount < range.minTo && amount < avail) return { ok: false, text: mt.holdemBetTooSmall(range.minTo) };
         if (amount > cap) return { ok: false, text: mt.holdemBetOverCap(cap) };
         if (amount > avail) return { ok: false, text: mt.holdemBetOverBalance(avail) };
         const allin = commit(amount);
@@ -3613,11 +3632,11 @@ export class CasinoWorld implements World {
       }
       // raise:amount 是本街投入到的总额。
       const target = amount;
-      const minTo = h.currentBet + h.minRaise;
-      const maxTo = Math.min(cap, seat.street + avail);
+      const minTo = range.minTo;
+      const maxTo = range.maxTo;
       if (target > cap) return { ok: false, text: mt.holdemBetOverCap(cap) };
       if (target > seat.street + avail) return { ok: false, text: mt.holdemBetOverBalance(avail) };
-      const shortAllIn = target === seat.street + avail && avail < minTo - seat.street;
+      const shortAllIn = range.shortAllIn && target === range.allInTarget;
       if (target < minTo && !shortAllIn) {
         // 常规最小加注超过单街封顶时,本街已无法常规加注(只剩跟注/弃牌/不足额全押),如实告知。
         return { ok: false, text: minTo > cap ? mt.holdemRaiseCapClosed(cap) : mt.holdemRaiseTooSmall(minTo) };
@@ -3773,21 +3792,12 @@ export class CasinoWorld implements World {
     // 划转只动"已成交"部分:双方投入不等(短筹码全押)时,高出的部分从未被跟、本来就没动账,
     // 自然留在原主——因此赢家净得 = min(双方投入);平分时双方各收回自己的成交额,净 0
     // (两人桌成交池必为偶数,不存在奇数筹码问题)。归档底池同样按成交口径记录。
-    const pot = 2 * Math.min(h.ai.committed, h.player.committed);
-    const m = Math.min(h.ai.committed, h.player.committed);
+    const settlement = holdemSettlement(h.ai.committed, h.player.committed,
+      winner === 'ai' ? 'a' : winner === 'player' ? 'b' : 'push');
+    const pot = settlement.pot;
+    const deltaAi = settlement.deltaA;
+    const deltaPlayer = settlement.deltaB;
     const nextButton: 'ai' | 'player' = h.button === 'ai' ? 'player' : 'ai';
-    let deltaAi: number;
-    let deltaPlayer: number;
-    if (winner === 'ai') {
-      deltaAi = m;
-      deltaPlayer = -m;
-    } else if (winner === 'player') {
-      deltaAi = -m;
-      deltaPlayer = m;
-    } else {
-      deltaAi = 0;
-      deltaPlayer = 0;
-    }
     state.ai.chips += deltaAi;
     state.ai.net += deltaAi;
     state.player.chips += deltaPlayer;

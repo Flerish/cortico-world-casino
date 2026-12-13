@@ -6,6 +6,7 @@
  * 单街封顶 streetCap 与本地德州一致(默认 maxBet);raise 的 amount 语义为"本街投入到的总额"。
  */
 import { bestPokerHand, comparePokerHands, formatCard, freshDeck, shuffled, type Card } from './cards.ts';
+import { holdemBettingRange, holdemSettlement } from './games/holdem/rules.ts';
 
 export interface RemoteHoldemOptions {
   bigBlind: number;
@@ -120,7 +121,16 @@ export class RemoteHoldem {
     const seat = this.seat(who);
     if (seat.folded) throw new Error('你已经弃牌');
     if (this.seat(this.other(who)).allIn && act !== 'call' && act !== 'fold') throw new Error('对方已全押，只能跟注或弃牌');
-    const toCall = st.currentBet - seat.street;
+    const range = holdemBettingRange({
+      currentBet: st.currentBet,
+      street: seat.street,
+      available: seat.chips,
+      bigBlind: this.opts.bigBlind,
+      minRaise: st.minRaise,
+      streetCap: this.cap(),
+      opponentAllIn: this.seat(this.other(who)).allIn,
+    });
+    const toCall = range.toCall;
     const cap = this.cap();
     const commit = (n: number): void => {
       const pay = Math.min(n, seat.chips);
@@ -150,7 +160,7 @@ export class RemoteHoldem {
         if (a > cap) throw new Error(`单街下注封顶 ${cap}`);
         if (a > seat.chips) throw new Error('下注超过可用筹码');
         // 全押豁免:筹码不足最小加注额时,允许直接全押(否则玩家被锁死无法操作)。
-        if (a < seat.chips && a < st.minRaise) throw new Error(`下注至少 ${st.minRaise},筹码不足时可直接全押 ${seat.chips}`);
+        if (a < seat.chips && a < range.minTo) throw new Error(`下注至少 ${range.minTo},筹码不足时可直接全押 ${seat.chips}`);
         commit(a);
         st.currentBet = seat.street;
         st.minRaise = Math.max(this.opts.bigBlind, a);
@@ -162,12 +172,12 @@ export class RemoteHoldem {
         if (!Number.isSafeInteger(amount) || (amount as number) <= 0) throw new Error('加注需为正整数金额');
         // amount 语义与本地德州一致:本街投入到的总额(target),而非"跟注之外再加多少"。
         const target = amount as number;
-        const minTo = st.currentBet + st.minRaise;
+        const minTo = range.minTo;
         if (target <= st.currentBet) throw new Error(`加注须高于当前注 ${st.currentBet}(至少到 ${minTo})`);
         if (target > cap) throw new Error(`单街加注封顶 ${cap}`);
-        if (target > seat.street + seat.chips) throw new Error('加注超过可用筹码');
+        if (target > range.allInTarget) throw new Error('加注超过可用筹码');
         // 全押豁免:目标额恰好押光自己筹码且不足常规最小加注时放行。
-        const shortAllIn = target === seat.street + seat.chips && target < minTo;
+        const shortAllIn = target === range.allInTarget && target < minTo;
         if (target < minTo && !shortAllIn) throw new Error(`加注至少到 ${minTo},筹码不足时可直接全押`);
         commit(target - seat.street);
         st.minRaise = Math.max(st.minRaise, target - st.currentBet);
@@ -240,19 +250,20 @@ export class RemoteHoldem {
   private settle(winner: 'bank' | 'player' | 'push', reason: string): void {
     const st = this.state!;
     const { bank, player } = st.seats;
-    const matched = Math.min(bank.committed, player.committed);
-    for (const seat of [bank, player]) {
-      const refund = seat.committed - matched;
-      seat.chips += refund;
+    const result = holdemSettlement(bank.committed, player.committed,
+      winner === 'bank' ? 'a' : winner === 'player' ? 'b' : 'push');
+    for (const [seat, refund, delta] of [
+      [bank, result.refundA, result.deltaA],
+      [player, result.refundB, result.deltaB],
+    ] as const) {
+      seat.chips += refund + result.matched + delta;
       seat.street -= refund;
-      seat.committed = matched;
+      seat.committed = result.matched;
       if (refund > 0) seat.allIn = false;
-      if (winner === 'push') seat.chips += matched;
     }
     st.turn = null;
     st.currentBet = bank.street;
-    st.pot = 2 * matched;
-    if (winner !== 'push') st.seats[winner].chips += st.pot;
+    st.pot = result.pot;
     st.done = true;
     this.handsPlayed++;
     this.chips.bank = st.seats.bank.chips;
@@ -273,14 +284,21 @@ export class RemoteHoldem {
   static actionHint(kv: Record<string, string>): string {
     const call = Number(kv.toCall ?? 0);
     const paid = Number(kv.myStreet ?? 0);
+    const range = holdemBettingRange({
+      currentBet: paid + call,
+      street: paid,
+      available: Number(kv.myChips ?? 0),
+      bigBlind: Number(kv.minRaise ?? 0),
+      minRaise: Number(kv.minRaise ?? 0),
+      streetCap: Number(kv.cap ?? 0),
+      opponentAllIn: kv.oppAllIn === 'true',
+    });
     const current = paid + call;
-    const allIn = paid + Number(kv.myChips ?? 0);
-    const cap = Number(kv.cap) > 0 ? Number(kv.cap) : Infinity;
-    const max = Math.min(cap, allIn);
-    const min = current + Number(kv.minRaise ?? 0);
-    const actions = [call > 0 ? 'call(跟注)' : 'check(过牌)'];
-    if (kv.oppAllIn !== 'true' && max > current && (max >= min || max === allIn)) {
-      const amount = max < min ? `仅全押 ${max}` : `${min}–${max}`;
+    const max = range.maxTo;
+    const min = range.minTo;
+    const actions = [range.canCall ? 'call(跟注)' : 'check(过牌)'];
+    if (range.canBet || range.canRaise || range.shortAllIn) {
+      const amount = range.shortAllIn ? `仅全押 ${range.allInTarget}` : `${min}–${max}`;
       actions.push(current > 0 ? `raise X(本街总投入到 X，${amount})` : `bet X(下注 ${amount})`);
     }
     actions.push('fold(弃牌)');

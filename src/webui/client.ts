@@ -11,6 +11,7 @@ import { buildRules, buildYaku } from './rules.ts';
 import { HANAFUDA_SVG_DEFS, hanafudaCardSvg, hanafudaCardLabel } from './hanafuda-cards.ts';
 import { hanafudaCardKey, hanafudaCardName } from '../hanafuda.ts';
 import { bestPokerHand, formatCard, freshDeck } from '../cards.ts';
+import { holdemBettingRange } from '../games/holdem/rules.ts';
 import { itemDef, type ItemId } from '../item-blackjack.ts';
 
 import type { SeatView, HanafudaCollectView, PanelSnapshot as Snapshot } from '../panel-types.ts';
@@ -1515,14 +1516,20 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       row.append(deal);
       wrap.append(row);
     } else if (myTurn) {
-      const toCall = Math.max(0, he.currentBet - he.playerStreet);
-      const isBet = he.currentBet === 0;
       const myAvail = Math.max(0, state.player.chips - he.playerCommitted);
-      const minTo = isBet ? he.blinds.bb : he.currentBet + he.minRaise;
-      const allinTarget = he.playerStreet + myAvail;
-      const maxTo = Math.min(he.streetCap, allinTarget);
-      const canFullRaise = !he.aiAllIn && maxTo >= minTo;
-      const allinOnly = !he.aiAllIn && allinTarget > he.currentBet && allinTarget < minTo && allinTarget <= he.streetCap;
+      const range = holdemBettingRange({
+        currentBet: he.currentBet,
+        street: he.playerStreet,
+        available: myAvail,
+        bigBlind: he.blinds.bb,
+        minRaise: he.minRaise,
+        streetCap: he.streetCap,
+        opponentAllIn: he.aiAllIn,
+      });
+      const { toCall, minTo, allInTarget: allinTarget, maxTo } = range;
+      const isBet = he.currentBet === 0;
+      const canFullRaise = range.canBet || range.canRaise;
+      const allinOnly = range.shortAllIn;
       const row = el('div', 'btnrow');
       const foldBtn = el('button', 'danger', T.holdem.fold);
       foldBtn.type = 'button';
