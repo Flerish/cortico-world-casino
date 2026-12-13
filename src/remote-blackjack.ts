@@ -66,6 +66,7 @@ export class RemoteBlackjack {
   /** 开新手:庄家闲家各两张;任一方首两张 21 立即结算(自然黑杰克)。 */
   startHand(bet: number): void {
     if (this.hand && this.hand.phase !== 'done') throw new Error('上一手还没结算');
+    this.lastSettle = null;
     this.hand = {
       bet,
       playerCards: [this.draw(), this.draw()],
@@ -185,7 +186,7 @@ export class RemoteBlackjack {
     if (!this.lastSettle || !this.hand) return null;
     const s = this.lastSettle;
     const h = this.hand;
-    return [`result=${s.winner}`, `delta=${s.delta >= 0 ? '+' : ''}${s.delta}`, `chips=${s.bankChips}:${s.playerChips}`, `hands=${this.handsPlayed}`, `dealer=${h.dealerCards.map((c) => formatCard(c)).join(',')}`, `reason=${encodeURIComponent(s.reason)}`];
+    return [`result=${s.winner}`, `delta=${s.delta >= 0 ? '+' : ''}${s.delta}`, `chips=${s.bankChips}:${s.playerChips}`, `hands=${this.handsPlayed}`, `dealer=${h.dealerCards.map((c) => formatCard(c)).join(',')}`, `cards=${h.playerCards.map((c) => formatCard(c)).join(',')}`, `bet=${h.bet}`, `reason=${encodeURIComponent(s.reason)}`];
   }
 
   /** 手牌明细(庄家端事件文本用)。 */

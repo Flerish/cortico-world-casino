@@ -172,7 +172,9 @@ export function hanafudaAiPlay(aiHand: readonly HanaCard[], field: readonly Hana
   let bestGain = -Infinity;
   aiHand.forEach((c, i) => {
     const matched = field.filter((f) => f.rank === c.rank);
-    const value = [c, ...matched].reduce((sum, x) => sum + KIND_VALUE[x.suit]!, 0);
+    // 两张候选只能带走一张；三张成摞才全收。
+    const captured = matched.length === 2 ? [matched[hanafudaAiPick(matched)]!] : matched;
+    const value = [c, ...captured].reduce((sum, x) => sum + KIND_VALUE[x.suit]!, 0);
     // 有配对收益远高于无配对;无配对的牌按自身价值取负——越没用越先丢。
     const gain = matched.length > 0 ? 10 + value : -KIND_VALUE[c.suit]!;
     if (gain > bestGain) {

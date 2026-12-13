@@ -1444,7 +1444,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       banner.append(outcomePill(T, mine > theirs ? 'win' : mine < theirs ? 'lose' : 'push'),
         el('span', 'banner-text', T.holdem.matchOverBanner(he.round, mine, theirs)));
       bannerBox.append(banner);
-    } else if (he.phase === 'idle') {
+    } else if (he.phase === 'idle' && !state.spectate) {
       if (!he.winner && he.round === 0) {
         const wait = el('div', 'banner wait');
         wait.append(el('span', 'banner-text', T.holdem.dealFirst));

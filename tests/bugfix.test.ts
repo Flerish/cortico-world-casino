@@ -136,7 +136,13 @@ describe('bug12: 观战庄家端不泄露对端底牌(进行中)', () => {
     expect(inner.aiCards).toBeNull(); // 对端(闲家)底牌进行中不泄露
     expect(inner.aiHoleCount).toBe(2); // 只透出张数
     // 摊牌后才亮对端底牌。
-    (e as unknown as { state: { street: string } }).state.street = 'showdown';
+    e.bankAct('call');
+    e.playerAct('check');
+    for (let street = 0; street < 3; street++) {
+      e.playerAct('check');
+      e.bankAct('check');
+    }
+    expect(e.phase).toBe('done');
     expect(w.spectateSnapshot().snapshot.aiCards.length).toBe(2);
     await world.stop();
   });

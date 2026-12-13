@@ -112,6 +112,45 @@ describe('联机 21 点:按庄/闲身份看牌', () => {
     await world.stop();
   });
 
+  it('客座仅收到自然黑杰克结算时也有完整牌面、点数和下注', async () => {
+    const world = await makeWorld(scratchDir);
+    try {
+      const deck = [...bjDeck.slice(0, 2), { rank: 13, suit: 1 }, { rank: 1, suit: 3 }];
+      const bj = new RemoteBlackjack({ bankChips: 500, playerChips: 500, minBet: 10, maxBet: 100, dealerHitsSoft17: false, deck });
+      bj.startHand(20);
+      expect(bj.phase).toBe('done');
+      const lastSettle = Object.fromEntries(bj.settleParts()!.map((part) => part.split('=')));
+      setSession(world, baseSession('blackjack', { bank: PEER, handsTotal: 2, lastSettle }));
+      expect(view(world)).toMatchObject({
+        phase: 'betting', round: 3, bet: 20, holeRevealed: true, dealerTotal: 17,
+        hands: [{ cards: ['♦A', '♥K'], total: 21, bet: 20, outcome: 'win', active: false }],
+        lastResult: { round: 3, bet: 20, delta: 30, dealerCards: ['♣7', '♠10'], hands: [{ cards: ['♦A', '♥K'], bet: 20 }] },
+      });
+    } finally { await world.stop(); }
+  });
+
+  it('客座加倍结算覆写旧牌面和下注，旧版结算仍回退至局中快照', async () => {
+    const world = await makeWorld(scratchDir);
+    try {
+      const deck = [{ rank: 13, suit: 1 }, ...bjDeck.slice(0, 2), { rank: 5, suit: 1 }, { rank: 6, suit: 3 }];
+      const bj = new RemoteBlackjack({ bankChips: 500, playerChips: 500, minBet: 10, maxBet: 100, dealerHitsSoft17: false, deck });
+      bj.startHand(10);
+      const lastState = Object.fromEntries(bj.stateParts().map((part) => part.split('=')));
+      bj.double();
+      const lastSettle = Object.fromEntries(bj.settleParts()!.map((part) => part.split('=')));
+      const session = baseSession('blackjack', { bank: PEER, lastState, lastSettle });
+      setSession(world, session);
+      expect(view(world)).toMatchObject({
+        phase: 'betting', bet: 20, dealerVisibleTotal: 17,
+        hands: [{ cards: ['♦6', '♥5', '♥K'], total: 21, bet: 20, active: false }],
+        lastResult: { bet: 20, delta: 20 },
+      });
+      const { cards: _cards, bet: _bet, ...legacySettle } = lastSettle;
+      setSession(world, { ...session, lastSettle: legacySettle });
+      expect(view(world)).toMatchObject({ phase: 'betting', bet: 10, hands: [{ cards: ['♦6', '♥5'], total: 11, active: false }] });
+    } finally { await world.stop(); }
+  });
+
   it('结算价差口径:lastResult.delta 恒为闲家增减,由面板按 dealer 字段换算本机视角', async () => {
     const world = await makeWorld(scratchDir);
     const bj = new RemoteBlackjack({ bankChips: 500, playerChips: 500, minBet: 10, maxBet: 100, dealerHitsSoft17: false, deck: bjDeck });
@@ -126,6 +165,17 @@ describe('联机 21 点:按庄/闲身份看牌', () => {
     expect(snap.lastResult.hands[0].cards).toEqual(['♦10', '♥10']); // 横幅"闲家牌 vs 庄家牌"两段都要有牌(修前闲家段是空)
     await world.stop();
   });
+});
+
+it('联机花札客座按庄家提供的七文翻倍开关代打', async () => {
+  const world = await makeWorld(scratchDir);
+  try {
+    const w = world as unknown as { hanafudaAutoAction: (kv: Record<string, string>) => string[] };
+    const kv = { stage: 'decide', yourHand: '♣8', myScore: '7', oppScore: '5' };
+    expect(w.hanafudaAutoAction({ ...kv, sevenDouble: 'true' })).toEqual(['yame']);
+    expect(w.hanafudaAutoAction({ ...kv, sevenDouble: 'false' })).toEqual(['koikoi']);
+    expect(w.hanafudaAutoAction({ ...kv, sevenDouble: 'false', yourHand: 'none' })).toEqual(['yame']);
+  } finally { await world.stop(); }
 });
 
 describe('联机德州:按身份看牌', () => {
@@ -151,7 +201,8 @@ describe('联机德州:按身份看牌', () => {
     expect(snap.player.chips).toBe(480); // 下席「我」= 本机筹码
     expect(snap.ai.chips).toBe(460);
     expect(snap.button).toBe('player'); // 本机庄位
-    expect(snap.toAct).toBe('player'); // 轮到自己
+    expect(snap.toAct).toBe('player');
+    expect(snap.winner).toBeNull();
     expect(snap.currentBet).toBe(20); // 要跟金额取自 toCall
     await world.stop();
   });
@@ -210,7 +261,62 @@ describe('联机德州:按身份看牌', () => {
     const snap = view(world);
     expect(snap.revealHole).toBe(true);
     expect(snap.aiCards).toEqual(['Q♦', 'Q♠']); // 结算后庄家底牌公开
+    expect(snap).toMatchObject({ winner: 'ai', toAct: null, phase: 'idle' });
     await world.stop();
+  });
+
+  it('德州弃牌不亮对手底牌，兼容仍发送 dealer 的旧对端，重发牌也不沿用结算', async () => {
+    const world = await makeWorld(scratchDir);
+    try {
+      const hd = new RemoteHoldem({ bigBlind: 10, bankChips: 500, playerChips: 500 });
+      hd.startHand();
+      hd.bankAct('fold');
+      setSession(world, baseSession('holdem', { bank: ME, engine: hd }));
+      expect(view(world)).toMatchObject({ byFold: true, revealHole: false, aiCards: null });
+      expect(hd.settleParts()).toContain('dealer=none');
+      hd.startHand();
+      expect(hd.settleParts()).toBeNull();
+      expect(view(world)).toMatchObject({ winner: null, revealHole: false, aiCards: null });
+      setSession(world, baseSession('holdem', {
+        bank: PEER, lastState: { turn: 'you', street: 'preflop', hole: '♠A,♥K' },
+        lastSettle: { result: 'player', dealer: '♦Q,♠Q', reason: encodeURIComponent('庄家弃牌') },
+      }));
+      expect(view(world)).toMatchObject({ byFold: true, revealHole: false, aiCards: null, winner: 'player', toAct: null });
+    } finally { await world.stop(); }
+  });
+
+  it('德州盲注全押直接结算时，客座也能看到自己的底牌和完整公共牌', async () => {
+    const world = await makeWorld(scratchDir);
+    try {
+      const hd = new RemoteHoldem({ bigBlind: 10, bankChips: 5, playerChips: 5 });
+      hd.startHand();
+      expect(hd.state).toMatchObject({ done: true, street: 'showdown' });
+      const lastSettle = Object.fromEntries(hd.settleParts()!.map((part) => part.split('=')));
+      setSession(world, baseSession('holdem', { bank: PEER, lastSettle }));
+      expect(view(world)).toMatchObject({
+        playerCards: hd.state!.hole.player.map(formatCard), aiCards: hd.state!.hole.bank.map(formatCard),
+        community: hd.state!.community.map(formatCard), revealHole: true, toAct: null,
+      });
+    } finally { await world.stop(); }
+  });
+
+  it('德州换庄后清除上一手的庄家视角和结算，等待新庄家发牌', async () => {
+    const world = await makeWorld(scratchDir);
+    try {
+      const hd = new RemoteHoldem({ bigBlind: 10, bankChips: 500, playerChips: 500 });
+      hd.startHand();
+      hd.bankAct('fold');
+      const session = baseSession('holdem', {
+        engine: hd, handsTotal: 1, lastStateFp: 'previous-hand',
+        lastState: Object.fromEntries(hd.bankStateParts().map((part) => part.split('='))),
+        lastSettle: Object.fromEntries(hd.settleParts()!.map((part) => part.split('='))),
+      });
+      setSession(world, session);
+      expect(view(world).playerCards).toHaveLength(2);
+      await (world as unknown as { bankHandoff(): Promise<void> }).bankHandoff();
+      expect(session).toMatchObject({ bank: PEER, engine: null, lastState: null, lastSettle: null, lastStateFp: undefined });
+      expect(view(world)).toMatchObject({ round: 2, playerCards: [], aiCards: null, toAct: null, winner: null });
+    } finally { await world.stop(); }
   });
 
   it('庄家端(本机)的回合提示取本机视角:底牌是自己的,筹码与需跟按庄家侧算', async () => {

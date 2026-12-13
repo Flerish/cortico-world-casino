@@ -426,6 +426,7 @@ export class RemoteHanafuda {
       `oppCount=${st.bankHand.length}`,
       `field=${st.field.map((c) => cardText(c)).join(',') || 'none'}`,
       `deck=${st.deck.length}`,
+      `sevenDouble=${this.opts.sevenDouble !== false}`,
       `myScore=${st.playerScore}`,
       `oppScore=${st.bankScore}`,
       `myCollect=${[...me.light, ...me.tane, ...me.tan, ...me.kasu].map((c) => cardText(c)).join(',') || 'none'}`,

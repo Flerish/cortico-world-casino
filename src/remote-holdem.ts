@@ -72,6 +72,7 @@ export class RemoteHoldem {
   /** 开一手:按钮轮换、发底牌、自动盲注;盲注阶段全押直接发完摊牌。 */
   startHand(): void {
     if (this.state && !this.state.done) throw new Error('上一手还没结束');
+    this.lastSettle = null;
     const button: 'bank' | 'player' = this.handsPlayed % 2 === 0 ? 'bank' : 'player'; // 按钮每手轮换
     const bb = this.opts.bigBlind;
     const sb = Math.max(1, Math.floor(bb / 2));
@@ -328,7 +329,7 @@ export class RemoteHoldem {
   settleParts(): string[] | null {
     if (!this.lastSettle || !this.state) return null;
     const s = this.lastSettle;
-    return [`result=${s.winner}`, `delta=${s.delta >= 0 ? '+' : ''}${s.delta}`, `chips=${s.bankChips}:${s.playerChips}`, `hands=${this.handsPlayed}`, `dealer=${this.state.hole.bank.map((c) => formatCard(c)).join(',') || 'none'}`, `board=${this.state.community.map((c) => formatCard(c)).join(',') || 'none'}`, `reason=${encodeURIComponent(s.reason)}`];
+    return [`result=${s.winner}`, `delta=${s.delta >= 0 ? '+' : ''}${s.delta}`, `chips=${s.bankChips}:${s.playerChips}`, `hands=${this.handsPlayed}`, `dealer=${this.state.street === 'showdown' ? this.state.hole.bank.map((c) => formatCard(c)).join(',') : 'none'}`, `hole=${this.state.hole.player.map((c) => formatCard(c)).join(',')}`, `board=${this.state.community.map((c) => formatCard(c)).join(',') || 'none'}`, `reason=${encodeURIComponent(s.reason)}`];
   }
 
   handDetail(): string {

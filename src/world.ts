@@ -97,7 +97,7 @@ function pokerRankLabel(r: number): string {
 function parseCardText(text: string): HanaCard {
   const s = ({ '♠': 0, '♥': 1, '♣': 2, '♦': 3 } as Record<string, number>)[text.slice(0, 1)] ?? 0;
   const rankText = text.slice(1);
-  const r = /^\d+$/.test(rankText) ? Number(rankText) : ({ A: 1, J: 11, Q: 12 } as Record<string, number>)[rankText] ?? 1;
+  const r = /^\d+$/.test(rankText) ? Number(rankText) : ({ A: 1, J: 11, Q: 12, K: 13 } as Record<string, number>)[rankText] ?? 1;
   return { rank: r, suit: s, id: 0 };
 }
 
@@ -892,6 +892,9 @@ export class CasinoWorld implements World {
     const stillTransferring = (): boolean => sp.session === session && session.bank === session.peer && session.handsTotal === hands;
     session.engine = null; // 请求可能已送达；从此不能恢复本地庄家身份。
     session.bank = session.peer;
+    session.lastState = null;
+    session.lastSettle = null;
+    session.lastStateFp = undefined;
     try {
       // 老版本未按手数去重，超时后重发可能在下一手反向换庄时被当作新交接。
       await this.onlineSend(session.peer, onlineLine('handoff', [chipsPart, handsPart]), false);
@@ -928,7 +931,7 @@ export class CasinoWorld implements World {
     if (!this.sessionLive(session)) { console.log('[casino] 结算时会话已关闭,跳过 settle/换庄'); return; }
     session.chips[session.bank] = engine.chips.bank;
     session.chips[session.peer] = engine.chips.player;
-    session.lastState = this.kvFromParts(engine.stateParts());
+    session.lastState = this.kvFromParts(engine instanceof RemoteHoldem ? engine.bankStateParts() : engine.stateParts());
     const settleBody = engine.settleParts();
     if (settleBody) {
       session.lastSettle = this.kvFromParts(settleBody);
@@ -1107,7 +1110,8 @@ export class CasinoWorld implements World {
   /** 花札客座自动决策(联机延迟修复):按本地策略生成协议动作,LLM 只在事件里点评。
    *  kv 来自庄家的 state:yourHand/field/pickCards(牌名文本)、myScore/oppScore。 */
   private hanafudaAutoAction(kv: Record<string, string>): string[] {
-    const sevenDouble = this.opts.cfg.hanafudaSevenDouble;
+    // 由本局权威端决定；旧版未发送该字段时才沿用本机设置。
+    const sevenDouble = kv.sevenDouble === 'true' ? true : kv.sevenDouble === 'false' ? false : this.opts.cfg.hanafudaSevenDouble;
     if (kv.stage === 'pick') return ['pick', String(hanafudaAiPick(parseCardList(kv.pickCards)))];
     if (kv.stage === 'decide') {
       // 手牌已尽时こいこい等于主动把成役的分拖成流局,只能收手。
@@ -1211,7 +1215,7 @@ export class CasinoWorld implements World {
     if (engine.phase === 'bank') {
       const toCall = Math.max(0, Number(session.lastState.toCall ?? 0));
       const minR = session.lastState.minRaise ?? '?';
-      this.onlineEvent('casino.online_state', session.peer, `[星邮联机] 轮到你行动(庄家):街 ${session.lastState.street} · 池 ${session.lastState.pot} · 需跟 ${toCall} · 最小加注额 ${minR} · 你的筹码 ${session.lastState.myChips ?? '?'} · 对方筹码 ${session.lastState.oppChips ?? '?'} · 你的底牌 ${session.lastState.hole ?? '?'} · 公共牌 ${session.lastState.board ?? '无'}。用 casino_online 的 act 行动:${toCall > 0 ? `call(跟注) / raise X(先跟注再加 X,最小 ${minR}) / fold(弃牌)` : `bet X(下注,最小 ${minR};筹码不足最小加注额时可直接全押)`}。`, at);
+      this.onlineEvent('casino.online_state', session.peer, `[星邮联机] 轮到你行动(庄家):街 ${session.lastState.street} · 池 ${session.lastState.pot} · 需跟 ${toCall} · 最小加注增量 ${minR} · 你的筹码 ${session.lastState.myChips ?? '?'} · 对方筹码 ${session.lastState.oppChips ?? '?'} · 你的底牌 ${session.lastState.hole ?? '?'} · 公共牌 ${session.lastState.board ?? '无'}。用 casino_online 的 act 行动:${toCall > 0 ? `call(跟注) / raise X(本街总投入到 X) / fold(弃牌)` : `check(过牌) / bet X(本次下注 X，至少 ${minR}，筹码不足最小额可全押)`}。`, at);
     }
   }
 
@@ -1342,7 +1346,7 @@ export class CasinoWorld implements World {
           const minR = kv.minRaise ?? '?';
           // 成牌/听牌由本机按自己的底牌与公共牌现算:不加协议字段,与本地状态文本同一套写法。
           const insight = kv.turn === 'you' ? this.holdemInsightLines(this.mt(), parseCardList(kv.hole), parseCardList(kv.board)) : [];
-          push('casino.online_state', `[星邮联机] ${kv.turn === 'you' ? '轮到你行动' : '庄家行动中'}:街 ${kv.street} · 池 ${kv.pot} · 需跟 ${toCall} · 最小加注额 ${minR} · 你的筹码 ${kv.myChips ?? '?'} · 对方筹码 ${kv.oppChips ?? '?'} · 你的底牌 ${kv.hole} · 公共牌 ${kv.board}。${insight.join('')}${kv.turn === 'you' ? `用 casino_online 的 act 行动:${toCall > 0 ? `call(跟注) / raise X(先跟注再加 X,最小 ${minR}) / fold(弃牌)` : `bet X(下注,最小 ${minR};筹码不足最小加注额时可直接全押)`}。` : ''}`);
+          push('casino.online_state', `[星邮联机] ${kv.turn === 'you' ? '轮到你行动' : '庄家行动中'}:街 ${kv.street} · 池 ${kv.pot} · 需跟 ${toCall} · 最小加注增量 ${minR} · 你的筹码 ${kv.myChips ?? '?'} · 对方筹码 ${kv.oppChips ?? '?'} · 你的底牌 ${kv.hole} · 公共牌 ${kv.board}。${insight.join('')}${kv.turn === 'you' ? `用 casino_online 的 act 行动:${toCall > 0 ? `call(跟注) / raise X(本街总投入到 X) / fold(弃牌)` : `check(过牌) / bet X(本次下注 X，至少 ${minR}，筹码不足最小额可全押)`}。` : ''}`);
           return;
         }
         push('casino.online_state', `[星邮联机] 轮到你行动:你的点数 ${kv.total ?? '?'} · 庄家明牌 ${kv.dealerUp ?? '?'} · 押注 ${kv.bet ?? '?'} · 可用动作 ${kv.actions ?? '?'}。用 casino_online 的 act(hit/stand/double)行动。`);
@@ -2104,7 +2108,7 @@ export class CasinoWorld implements World {
   }
 
   /** 观战快照:点左侧 AI 名字进入;返回与本地快照同构的对象(包在 snapshot 字段里),面板直接渲染单机牌桌。
-   * 角色映射:本地 'ai' 位 = 我方 AI,'player' 位 = 对方 AI;庄家端上帝视角,客座端只见自己视角。 */
+   * 角色映射:面板 'player' 位 = 本机，'ai' 位 = 对手；双方只看本座可见信息。 */
   private spectateSnapshot(): Record<string, unknown> {
     const session = this.starpost?.session;
     if (!session) return { state: 'idle' };
@@ -2142,23 +2146,29 @@ export class CasinoWorld implements World {
         // 结算消息到达后庄家底牌摊牌公开(settleParts 的 dealer);此前只该有"一张明牌 + 一张暗牌"。
         const settledDealer = settleKv.dealer && settleKv.dealer !== 'none' ? String(settleKv.dealer).split(',') : null;
         const settledDealerTotal = settledDealer ? handValue(parseCardList(settledDealer.join(','))).total : null;
+        const cards = settleKv.cards ?? kv.cards;
+        const playerCards = cards && cards !== 'none' ? cards.split(',') : [];
+        const bet = Number(settleKv.bet ?? kv.bet ?? 0);
+        const acting = !outcomeKv && Boolean(kv.actions && kv.actions !== 'none');
+        const total = settleKv.cards && playerCards.length ? handValue(parseCardList(cards)).total : kv.total ? Number(kv.total) : null;
+        const round = session.handsTotal + 1;
         return { state: 'active', snapshot: {
           ...base,
           game: 'blackjack',
-          phase: kv.actions && kv.actions !== 'none' ? 'playerActing' : 'betting',
-          round: session.handsTotal + 1,
+          phase: acting ? 'playerActing' : 'betting',
+          round,
           aiRole,
-          bet: Number(kv.bet ?? 0),
+          bet,
           insurance: 0,
           holeRevealed: Boolean(settledDealer),
           dealerActing: false,
-          hands: [{ cards: kv.cards && kv.cards !== 'none' ? kv.cards.split(',') : [], total: kv.total ? Number(kv.total) : null, bet: Number(kv.bet ?? 0), doubled: false, outcome: outcomeKv, active: kv.turn === 'you' }],
+          hands: [{ cards: playerCards, total, bet, doubled: false, outcome: outcomeKv, active: acting && kv.turn === 'you' }],
           activeHand: 0,
           dealerCards: settledDealer ?? (kv.up && kv.up !== 'none' ? [kv.up] : []),
-          dealerVisibleTotal: kv.dealerUp ? Number(kv.dealerUp) : settledDealerTotal,
+          dealerVisibleTotal: settledDealerTotal ?? (kv.dealerUp ? Number(kv.dealerUp) : null),
           dealerTotal: settledDealerTotal,
           holeCount: settledDealer ? 0 : (kv.up && kv.up !== 'none' ? 1 : 0),
-          lastResult: settleKv.result ? { dealer: aiRole === 'ai' ? 'ai' : 'player', round: session.handsTotal, bet: Number(kv.bet ?? 0), hands: [{ cards: kv.cards && kv.cards !== 'none' ? kv.cards.split(',') : [], bet: Number(kv.bet ?? 0), outcome: outcomeKv }], dealerCards: settleKv.dealer && settleKv.dealer !== 'none' ? settleKv.dealer.split(',') : [], insurance: 0, insuranceWon: false, delta: Number(settleKv.delta ?? 0), surrendered: false, at: nowIso(this.opts.timezone) } : null,
+          lastResult: outcomeKv ? { dealer: aiRole === 'ai' ? 'ai' : 'player', round, bet, hands: [{ cards: playerCards, bet, outcome: outcomeKv }], dealerCards: settledDealer ?? [], insurance: 0, insuranceWon: false, delta: Number(settleKv.delta ?? 0), surrendered: false, at: nowIso(this.opts.timezone) } : null,
           history: [],
         } };
       }
@@ -2361,24 +2371,32 @@ export class CasinoWorld implements World {
     if (!hd?.state) {
       // 客座端:无权威引擎,用缓存的 state kv 构建"闲家本人"视角——自己的底牌明牌,对方只见张数。
       const kv = session.lastState ?? {};
-      const holeCards = kv.hole && kv.hole !== 'none' ? kv.hole.split(',') : [];
+      const settle = session.lastSettle;
+      const hole = settle?.hole ?? kv.hole;
+      const holeCards = hole && hole !== 'none' ? hole.split(',') : [];
       const myStreet = Number(kv.myStreet ?? 0);
       const oppStreet = Number(kv.oppStreet ?? 0);
       const toCall = Number(kv.toCall ?? 0);
       // 结算已到:庄家底牌摊牌公开(settleParts 的 dealer),此前只有张数。
-      const settleDealer = String(session.lastSettle?.dealer ?? '');
-      const revealedHole = settleDealer && settleDealer !== 'none' ? settleDealer.split(',') : null;
+      const byFold = (() => {
+        const reason = settle?.reason ?? '';
+        try { return decodeURIComponent(reason).includes('弃牌'); } catch { return reason.includes('弃牌'); }
+      })();
+      // 旧版对端在弃牌结算也带 dealer；不得当作摊牌展示。
+      const settleDealer = String(settle?.dealer ?? '');
+      const revealedHole = !byFold && settleDealer && settleDealer !== 'none' ? settleDealer.split(',') : null;
+      const board = settle?.board ?? kv.board;
       return { state: 'active', snapshot: {
         ...base,
         game: 'holdem',
-        phase: kv.street === 'showdown' ? 'runout' : (kv.street ?? 'idle'),
+        phase: settle ? 'idle' : kv.street === 'showdown' ? 'runout' : (kv.street ?? 'idle'),
         round: session.handsTotal + 1,
         // 本机占 'player' 位(面板下方"我"席)。
         button: kv.button === 'player' ? 'player' : 'ai',
-        toAct: kv.turn === 'you' ? 'player' : 'ai',
-        winner: null,
+        toAct: settle || !kv.turn ? null : kv.turn === 'you' ? 'player' : 'ai',
+        winner: settle?.result === 'player' ? 'player' : settle?.result === 'bank' ? 'ai' : settle?.result === 'push' ? 'split' : null,
         revealHole: Boolean(revealedHole),
-        byFold: false,
+        byFold,
         blinds: { sb: Math.max(1, Math.floor(this.opts.cfg.holdemBlind / 2)), bb: this.opts.cfg.holdemBlind },
         streetCap: this.opts.cfg.maxBet,
         // state 参数只带"本街还需跟多少",面板按 currentBet - playerStreet 算要跟、按 currentBet + minRaise
@@ -2386,7 +2404,7 @@ export class CasinoWorld implements World {
         currentBet: myStreet + toCall,
         minRaise: Number(kv.minRaise ?? 0),
         pot: Number(kv.pot ?? 0),
-        community: kv.board && kv.board !== 'none' ? kv.board.split(',') : [],
+        community: board && board !== 'none' ? board.split(',') : [],
         playerCards: holeCards,
         aiCards: revealedHole,
         aiHoleCount: revealedHole ? 0 : (kv.street && kv.street !== 'idle' ? 2 : 0),
@@ -2410,15 +2428,15 @@ export class CasinoWorld implements World {
     const mySeat = mySide === 'bank' ? st.seats.bank : st.seats.player;
     const peerSeat = mySide === 'bank' ? st.seats.player : st.seats.bank;
     const settle = hd.lastSettle;
-    const reveal = st.street === 'showdown' || Boolean(settle);
-    const winner: 'ai' | 'player' | null = settle && settle.winner !== 'push' ? (settle.winner === mySide ? 'player' : 'ai') : null;
+    const reveal = st.done && st.street === 'showdown';
+    const winner = !settle ? null : settle.winner === 'push' ? 'split' : settle.winner === mySide ? 'player' : 'ai';
     return { state: 'active', snapshot: {
       ...base,
       game: 'holdem',
-      phase: st.street === 'showdown' ? 'runout' : st.street,
-      round: session.handsTotal + 1,
+      phase: st.done ? 'idle' : st.street === 'showdown' ? 'runout' : st.street,
+      round: st.done ? Math.max(1, session.handsTotal) : session.handsTotal + 1,
       button: st.button === mySide ? 'player' : 'ai',
-      toAct: st.turn ? (st.turn === mySide ? 'player' : 'ai') : null,
+      toAct: !st.done && st.turn ? (st.turn === mySide ? 'player' : 'ai') : null,
       winner,
       revealHole: reveal,
       byFold: settle?.reason.includes('弃牌') ?? false,

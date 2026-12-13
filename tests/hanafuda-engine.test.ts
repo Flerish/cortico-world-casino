@@ -460,6 +460,14 @@ describe('花札 AI 决策纯函数', () => {
     expect(hanafudaAiPlay([c(1, 'K'), c(2, 'N')], [c(1, 'L'), c(2, 'K')])).toBe(0);
   });
 
+  it('AI 出牌估值：二选一只计入实际会收走的一张，三张成摞仍全计', () => {
+    const hand = [c(8, 'K'), c(11, 'L')];
+    const field = [c(8, 'L'), c(8, 'T'), c(11, 'T')];
+    // 8 月二选一只值 5，低于 11 月的 7；成摞时才值 9。
+    expect(hanafudaAiPlay(hand, field)).toBe(1);
+    expect(hanafudaAiPlay(hand, [...field, c(8, 'K', 1)])).toBe(0);
+  });
+
   it('hanafudaAiPick:两张同月收类别价值高的', () => {
     expect(hanafudaAiPick([c(1, 'K'), c(1, 'L')])).toBe(1);
     expect(hanafudaAiPick([c(1, 'L'), c(1, 'K')])).toBe(0);
