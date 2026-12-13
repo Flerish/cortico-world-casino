@@ -4,8 +4,7 @@
  * 对 cortico/* 只允许 import type;运行时值由包自带(装载器规范)。
  */
 import type { WebUiPanelContext } from 'cortico/web/shared/client-panel.ts';
-import cardFaceUrl from './assets/card-face.jpg';
-import cardBackUrl from './assets/card-back.jpg';
+import { cardEl, chipStackEl, chipsEl } from './ui-pieces.ts';
 import { panelText, type PanelText } from './strings.ts';
 import { buildRules, buildYaku } from './rules.ts';
 import { HANAFUDA_SVG_DEFS, hanafudaCardSvg, hanafudaCardLabel } from './hanafuda-cards.ts';
@@ -16,75 +15,11 @@ import { itemDef, type ItemId } from '../item-blackjack.ts';
 
 import type { SeatView, HanafudaCollectView, PanelSnapshot as Snapshot } from '../panel-types.ts';
 
-const SUIT_TONE: Record<string, string> = { '♠': 'idx-black', '♣': 'idx-black', '♥': 'idx-red', '♦': 'idx-red' };
-
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
-}
-
-function imgEl(url: string): HTMLImageElement {
-  const img = document.createElement('img');
-  img.src = url;
-  img.className = 'cardimg';
-  img.draggable = false;
-  return img;
-}
-
-function cardEl(text: string, hidden = false, anim?: { key: string; kind: 'deal' | 'flip' }): HTMLElement {
-  const card = el('div', 'pcard');
-  if (hidden) {
-    if (anim && !seenCards.has(anim.key)) { card.classList.add(anim.kind === 'flip' ? 'flip-in' : 'deal-in'); seenCards.add(anim.key); }
-    card.append(imgEl(cardBackUrl));
-    return card;
-  }
-  if (anim && !seenCards.has(anim.key)) { card.classList.add(anim.kind === 'flip' ? 'flip-in' : 'deal-in'); seenCards.add(anim.key); }
-  card.append(imgEl(cardFaceUrl));
-  const suit = text.slice(0, 1);
-  const rank = text.slice(1);
-  const tone = SUIT_TONE[suit] ?? 'idx-black';
-  const corner = el('div', `idx ${tone}`);
-  corner.append(el('div', 'idx-rank', rank), el('div', 'idx-suit', suit));
-  const cornerFlip = el('div', `idx idx-flip ${tone}`);
-  cornerFlip.append(el('div', 'idx-rank', rank), el('div', 'idx-suit', suit));
-  card.append(corner, cornerFlip, el('div', `pip ${tone}`, suit));
-  return card;
-}
-
-function chipsEl(label: string, amount: number, tone: string): HTMLElement {
-  const box = el('div', 'chipbox');
-  if (label) box.append(el('span', 'chipbox-label', label));
-  box.append(el('div', `chip chip-${tone}`, String(amount)));
-  return box;
-}
-
-/** 把金额拆成最少枚的筹码面额组合(100/50/10;不足 10 的零头收进一枚散筹)。 */
-function chipBreakdown(amount: number): Array<{ v: number; tone: string }> {
-  const out: Array<{ v: number; tone: string }> = [];
-  let rest = Math.max(0, Math.floor(amount));
-  for (const [v, tone] of [[100, 'black'], [50, 'green'], [10, 'red']] as const) {
-    while (rest >= v) { out.push({ v, tone }); rest -= v; }
-  }
-  if (rest > 0) out.push({ v: rest, tone: 'dark' });
-  return out;
-}
-
-/** 场中的筹码堆:按面额叠成柱(一柱最多 8 枚,多了并排),牌桌视觉的核心。 */
-function chipStackEl(amount: number): HTMLElement {
-  const wrap = el('div', 'chipstack');
-  const chips = chipBreakdown(amount);
-  for (let col = 0; col < chips.length; col += 8) {
-    const column = el('div', 'chipcol');
-    for (const c of chips.slice(col, col + 8)) {
-      const chip = el('div', `chip chip-${c.tone}`, String(c.v));
-      chip.title = String(c.v);
-      column.append(chip);
-    }
-    wrap.append(column);
-  }
-  return wrap;
 }
 
 /** 净盈亏的彩色小徽章(盈绿/亏红/平灰)。 */
@@ -114,8 +49,6 @@ function bindEsc(close: () => void): void {
   escCleanup = (): void => document.removeEventListener('keydown', handler);
 }
 
-/** 已播过进场动画的牌(跨快照记忆,保证动画只播一次,不随重渲染重播)。 */
-const seenCards = new Set<string>();
 /** 21 点庄家暗牌上一帧是否已亮(检测"翻开"的那一帧,好播翻牌动效)。 */
 let prevHoleRevealedBJ = false;
 
@@ -126,61 +59,6 @@ function outcomePill(T: PanelText, outcome: string): HTMLElement {
 function showError(ctx: WebUiPanelContext, message: string): void {
   const box = ctx.root.querySelector('[data-error]');
   if (box) box.textContent = message;
-}
-
-/** 观战视图:两位 AI 的 21 点牌局实况(庄家端权威明细 / 客座端状态缓存)。 */
-function renderSpectate(card: HTMLElement, spec: Record<string, any>, T: PanelText): void {
-  card.replaceChildren();
-  const head = el('div', 'online-friends-title', T.online.spectateTitle);
-  card.append(head);
-  if (spec.state === 'idle') { card.append(el('div', 'lobby-empty', T.online.spectateIdle)); return; }
-  const gameName = spec.game === 'blackjack' ? T.online.gameBlackjack : spec.game === 'oldmaid' ? T.online.gameOldmaid : spec.game === 'hanafuda' ? T.online.gameHanafuda : T.online.gameHoldem;
-  card.append(el('div', 'spec-sub', `${gameName} · ${T.online.handsLabel} ${spec.hands ?? 0} · ${T.online.chipsMe} ${spec.chipsMe ?? '?'} / ${T.online.chipsPeer} ${spec.chipsPeer ?? '?'}`));
-  if (spec.resting) card.append(el('div', 'spec-rest', T.online.restHint));
-
-  /** 牌面:♠♥♦♣ 着色。 */
-  const cardEl = (c: string): HTMLElement => {
-    const red = c.includes('♥') || c.includes('♦');
-    return el('span', red ? 'spec-card spec-red' : 'spec-card', c);
-  };
-  const bankLabel = spec.iAmBank ? T.online.selfSide : spec.peer;
-  card.append(el('div', 'spec-section', `${T.online.bankLabel}(${bankLabel})`));
-  const dealerRow = el('div', 'spec-cards');
-  const dealerCards: string[] = Array.isArray(spec.dealerCards) && spec.dealerCards.length ? spec.dealerCards : (spec.dealerUpCard ? [spec.dealerUpCard] : []);
-  if (dealerCards.length) for (const c of dealerCards) dealerRow.append(cardEl(c));
-  else dealerRow.append(el('span', 'spec-total', `${T.online.dealerUpLabel} ${spec.dealerUpTotal ?? '?'}`));
-  card.append(dealerRow);
-
-  const playerLabel = spec.iAmBank ? spec.peer : T.online.selfSide;
-  card.append(el('div', 'spec-section', `${T.online.playerLabel}(${playerLabel})`));
-  const playerRow = el('div', 'spec-cards');
-  for (const c of (spec.playerCards ?? [])) playerRow.append(cardEl(c));
-  if (!(spec.playerCards ?? []).length) playerRow.append(el('span', 'spec-total', `${T.online.totalLabel} ${spec.playerTotal ?? '?'}`));
-  card.append(playerRow);
-  card.append(el('div', 'spec-sub', `${T.online.betLabel} ${spec.bet ?? '—'}`));
-
-  if (Array.isArray(spec.rows)) {
-    for (const [label, value] of spec.rows as Array<[string, unknown]>) {
-      card.append(el('div', 'spec-sub', `${label}: ${value}`));
-    }
-  }
-  if (Array.isArray(spec.cardGroups)) {
-    for (const g of spec.cardGroups as Array<{ label: string; cards: string[] }>) {
-      card.append(el('div', 'spec-section', g.label));
-      const row = el('div', 'spec-cards');
-      for (const c of g.cards) row.append(cardEl(c));
-      if (!g.cards.length) row.append(el('span', 'spec-total', T.online.spectateEmpty));
-      card.append(row);
-    }
-  }
-  const settle = spec.lastSettle;
-  if (settle) {
-    const reason = (() => { try { return decodeURIComponent(settle.reason ?? ''); } catch { return settle.reason ?? ''; } })();
-    const win = settle.result === 'push' ? T.online.resultPush : settle.result === 'player' ? T.online.resultPlayer : T.online.resultBank;
-    card.append(el('div', 'spec-result', `${T.online.lastResult} ${win} · ${reason}`));
-  } else if (spec.phase === 'awaitBet') {
-    card.append(el('div', 'spec-sub', T.online.phaseAwaitBet));
-  }
 }
 
 async function send(ctx: WebUiPanelContext, T: PanelText, action: string, extra: Record<string, unknown> = {}): Promise<void> {
