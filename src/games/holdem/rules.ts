@@ -51,6 +51,37 @@ export function holdemBettingRange(input: HoldemBettingInput): HoldemBettingRang
   };
 }
 
+export type HoldemWagerError = 'invalid' | 'over-cap' | 'over-balance' | 'too-small' | 'not-above-current';
+
+export interface HoldemWagerInput {
+  kind: 'bet' | 'raise';
+  amount: number;
+  currentBet: number;
+  street: number;
+  available: number;
+  minTo: number;
+  allInTarget: number;
+  streetCap: number;
+  shortAllIn: boolean;
+}
+
+/** Validate a bet or raise target without touching a game's chip ledger. */
+export function holdemWagerError(input: HoldemWagerInput): HoldemWagerError | null {
+  const { kind, amount, currentBet, street, available, minTo, allInTarget, streetCap, shortAllIn } = input;
+  if (!Number.isSafeInteger(amount) || amount <= 0) return 'invalid';
+  if (kind === 'bet') {
+    if (amount > streetCap) return 'over-cap';
+    if (amount > available) return 'over-balance';
+    if (amount < minTo && amount < available) return 'too-small';
+    return null;
+  }
+  if (amount > streetCap) return 'over-cap';
+  if (amount > street + available) return 'over-balance';
+  if (amount <= currentBet) return 'not-above-current';
+  if (amount < minTo && !(shortAllIn && amount === allInTarget)) return 'too-small';
+  return null;
+}
+
 export interface HeadsUpSettlement {
   matched: number;
   pot: number;

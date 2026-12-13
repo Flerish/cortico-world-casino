@@ -6,7 +6,7 @@
  * 单街封顶 streetCap 与本地德州一致(默认 maxBet);raise 的 amount 语义为"本街投入到的总额"。
  */
 import { bestPokerHand, comparePokerHands, formatCard, freshDeck, shuffled, type Card } from './cards.ts';
-import { holdemBettingRange, holdemSettlement } from './games/holdem/rules.ts';
+import { holdemBettingRange, holdemSettlement, holdemWagerError } from './games/holdem/rules.ts';
 
 export interface RemoteHoldemOptions {
   bigBlind: number;
@@ -155,12 +155,12 @@ export class RemoteHoldem {
       }
       case 'bet': {
         if (st.currentBet > 0) throw new Error('本街已有下注，请使用加注');
-        if (!Number.isSafeInteger(amount) || (amount as number) <= 0) throw new Error('下注需为正整数金额');
         const a = amount as number;
-        if (a > cap) throw new Error(`单街下注封顶 ${cap}`);
-        if (a > seat.chips) throw new Error('下注超过可用筹码');
-        // 全押豁免:筹码不足最小加注额时,允许直接全押(否则玩家被锁死无法操作)。
-        if (a < seat.chips && a < range.minTo) throw new Error(`下注至少 ${range.minTo},筹码不足时可直接全押 ${seat.chips}`);
+        const wagerError = holdemWagerError({ kind: 'bet', amount: a, currentBet: st.currentBet, street: seat.street, available: seat.chips, minTo: range.minTo, allInTarget: range.allInTarget, streetCap: cap, shortAllIn: range.shortAllIn });
+        if (wagerError === 'invalid') throw new Error('下注需为正整数金额');
+        if (wagerError === 'over-cap') throw new Error(`单街下注封顶 ${cap}`);
+        if (wagerError === 'over-balance') throw new Error('下注超过可用筹码');
+        if (wagerError === 'too-small') throw new Error(`下注至少 ${range.minTo},筹码不足时可直接全押 ${seat.chips}`);
         commit(a);
         st.currentBet = seat.street;
         st.minRaise = Math.max(this.opts.bigBlind, a);
@@ -169,16 +169,16 @@ export class RemoteHoldem {
       }
       case 'raise': {
         if (st.currentBet === 0) throw new Error('无人下注,应下注(bet)');
-        if (!Number.isSafeInteger(amount) || (amount as number) <= 0) throw new Error('加注需为正整数金额');
         // amount 语义与本地德州一致:本街投入到的总额(target),而非"跟注之外再加多少"。
-        const target = amount as number;
+        const target = Number(amount);
         const minTo = range.minTo;
-        if (target <= st.currentBet) throw new Error(`加注须高于当前注 ${st.currentBet}(至少到 ${minTo})`);
-        if (target > cap) throw new Error(`单街加注封顶 ${cap}`);
-        if (target > range.allInTarget) throw new Error('加注超过可用筹码');
-        // 全押豁免:目标额恰好押光自己筹码且不足常规最小加注时放行。
-        const shortAllIn = target === range.allInTarget && target < minTo;
-        if (target < minTo && !shortAllIn) throw new Error(`加注至少到 ${minTo},筹码不足时可直接全押`);
+        const shortAllIn = range.shortAllIn && target === range.allInTarget;
+        const wagerError = holdemWagerError({ kind: 'raise', amount: target, currentBet: st.currentBet, street: seat.street, available: seat.chips, minTo, allInTarget: range.allInTarget, streetCap: cap, shortAllIn });
+        if (wagerError === 'invalid') throw new Error('加注需为正整数金额');
+        if (wagerError === 'not-above-current') throw new Error(`加注须高于当前注 ${st.currentBet}(至少到 ${minTo})`);
+        if (wagerError === 'over-cap') throw new Error(`单街加注封顶 ${cap}`);
+        if (wagerError === 'over-balance') throw new Error('加注超过可用筹码');
+        if (wagerError === 'too-small') throw new Error(`加注至少到 ${minTo},筹码不足时可直接全押`);
         commit(target - seat.street);
         st.minRaise = Math.max(st.minRaise, target - st.currentBet);
         st.currentBet = Math.max(st.currentBet, seat.street);

@@ -27,7 +27,7 @@ import { parseOnlineMessage, onlineLine, composeOnlineMessage, ONLINE_GAMES, ONL
 import { RemoteBlackjack } from './remote-blackjack.ts';
 import { RemoteOldMaid } from './remote-oldmaid.ts';
 import { RemoteHoldem, type RemoteHoldemAct } from './remote-holdem.ts';
-import { holdemBettingRange, holdemDisplayedPot, holdemSettlement } from './games/holdem/rules.ts';
+import { holdemBettingRange, holdemDisplayedPot, holdemSettlement, holdemWagerError } from './games/holdem/rules.ts';
 import { modelText, readModelLanguage, readOwnerLabel, type ModelText } from './model-text.ts';
 import {
   freshHanafudaDeck,
@@ -3281,9 +3281,11 @@ export class CasinoWorld implements World {
       const amount = Math.floor(Number(args.amount ?? NaN));
       if (!Number.isFinite(amount)) return { ok: false, text: mt.holdemBetNotInteger(JSON.stringify(args.amount ?? null)) };
       if (action === 'bet') {
-        if (amount < range.minTo && amount < avail) return { ok: false, text: mt.holdemBetTooSmall(range.minTo) };
-        if (amount > cap) return { ok: false, text: mt.holdemBetOverCap(cap) };
-        if (amount > avail) return { ok: false, text: mt.holdemBetOverBalance(avail) };
+        const wagerError = holdemWagerError({ kind: 'bet', amount, currentBet: h.currentBet, street: seat.street, available: avail, minTo: range.minTo, allInTarget: range.allInTarget, streetCap: cap, shortAllIn: range.shortAllIn });
+        if (wagerError === 'invalid') return { ok: false, text: mt.holdemBetNotInteger(JSON.stringify(args.amount ?? null)) };
+        if (wagerError === 'too-small') return { ok: false, text: mt.holdemBetTooSmall(range.minTo) };
+        if (wagerError === 'over-cap') return { ok: false, text: mt.holdemBetOverCap(cap) };
+        if (wagerError === 'over-balance') return { ok: false, text: mt.holdemBetOverBalance(avail) };
         const allin = commit(amount);
         h.currentBet = seat.street;
         h.minRaise = Math.max(bb, amount);
@@ -3293,15 +3295,16 @@ export class CasinoWorld implements World {
       // raise:amount 是本街投入到的总额。
       const target = amount;
       const minTo = range.minTo;
-      const maxTo = range.maxTo;
-      if (target > cap) return { ok: false, text: mt.holdemBetOverCap(cap) };
-      if (target > seat.street + avail) return { ok: false, text: mt.holdemBetOverBalance(avail) };
       const shortAllIn = range.shortAllIn && target === range.allInTarget;
-      if (target < minTo && !shortAllIn) {
+      const wagerError = holdemWagerError({ kind: 'raise', amount: target, currentBet: h.currentBet, street: seat.street, available: avail, minTo, allInTarget: range.allInTarget, streetCap: cap, shortAllIn });
+      if (wagerError === 'invalid') return { ok: false, text: mt.holdemBetNotInteger(JSON.stringify(args.amount ?? null)) };
+      if (wagerError === 'over-cap') return { ok: false, text: mt.holdemBetOverCap(cap) };
+      if (wagerError === 'over-balance') return { ok: false, text: mt.holdemBetOverBalance(avail) };
+      if (wagerError === 'not-above-current') return { ok: false, text: mt.holdemRaiseTooSmall(minTo) };
+      if (wagerError === 'too-small') {
         // 常规最小加注超过单街封顶时,本街已无法常规加注(只剩跟注/弃牌/不足额全押),如实告知。
         return { ok: false, text: minTo > cap ? mt.holdemRaiseCapClosed(cap) : mt.holdemRaiseTooSmall(minTo) };
       }
-      if (target <= h.currentBet) return { ok: false, text: mt.holdemRaiseTooSmall(minTo) };
       const allin = commit(target - seat.street);
       h.minRaise = Math.max(h.minRaise, target - h.currentBet);
       h.currentBet = target;

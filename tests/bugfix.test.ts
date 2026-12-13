@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { parseOnlineMessage } from '../src/online-protocol.ts';
 import { RemoteBlackjack } from '../src/remote-blackjack.ts';
 import { RemoteHoldem } from '../src/remote-holdem.ts';
-import { holdemBettingRange, holdemDisplayedPot, holdemSettlement } from '../src/games/holdem/rules.ts';
+import { holdemBettingRange, holdemDisplayedPot, holdemSettlement, holdemWagerError } from '../src/games/holdem/rules.ts';
 import { CASINO_TOOL_DECLS, CasinoWorld } from '../src/world.ts';
 import { CASINO } from '../src/definition.ts';
 import { fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
@@ -49,6 +49,17 @@ describe('德州共享规则函数', () => {
     expect(holdemBettingRange({ currentBet: 100, street: 40, available: 80, bigBlind: 10, minRaise: 80, streetCap: 200 }).shortAllIn).toBe(true);
     expect(holdemBettingRange({ currentBet: 100, street: 40, available: 80, bigBlind: 10, minRaise: 80, streetCap: 115 }).shortAllIn).toBe(false);
     expect(holdemBettingRange({ currentBet: 100, street: 40, available: 160, bigBlind: 10, minRaise: 30, streetCap: 200, opponentAllIn: true }).canRaise).toBe(false);
+  });
+
+  it('本地和联机共享下注/加注校验，保留短筹码全押边界', () => {
+    const common = { currentBet: 100, street: 40, available: 80, minTo: 130, allInTarget: 120, streetCap: 200, shortAllIn: true };
+    expect(holdemWagerError({ ...common, kind: 'bet', currentBet: 0, street: 0, available: 80, amount: 80 })).toBeNull();
+    expect(holdemWagerError({ ...common, kind: 'bet', currentBet: 0, street: 0, available: 80, amount: 40 })).toBe('too-small');
+    expect(holdemWagerError({ ...common, kind: 'raise', amount: 120 })).toBeNull();
+    expect(holdemWagerError({ ...common, kind: 'raise', amount: 119 })).toBe('too-small');
+    expect(holdemWagerError({ ...common, kind: 'raise', amount: 100 })).toBe('not-above-current');
+    expect(holdemWagerError({ ...common, kind: 'raise', amount: 201 })).toBe('over-cap');
+    expect(holdemWagerError({ ...common, kind: 'raise', amount: 121, shortAllIn: false })).toBe('over-balance');
   });
 
   it('本地与联机共用匹配池、未跟金额退款和净输赢', () => {
