@@ -27,7 +27,7 @@ import { parseOnlineMessage, onlineLine, composeOnlineMessage, ONLINE_GAMES, ONL
 import { RemoteBlackjack } from './remote-blackjack.ts';
 import { RemoteOldMaid } from './remote-oldmaid.ts';
 import { RemoteHoldem, type RemoteHoldemAct } from './remote-holdem.ts';
-import { blackjackActionError, blackjackHandResult, type BlackjackOutcome, type BlackjackPlayerAction } from './games/blackjack/rules.ts';
+import { blackjackActionError, blackjackHandResult, blackjackInsuranceError, type BlackjackOutcome } from './games/blackjack/rules.ts';
 import { holdemBettingRange, holdemDisplayedPot, holdemSettlement, holdemWagerError } from './games/holdem/rules.ts';
 import { modelText, readModelLanguage, readOwnerLabel, type ModelText } from './model-text.ts';
 import {
@@ -2499,11 +2499,12 @@ export class CasinoWorld implements World {
     if (action === 'insurance') {
       if (bj.phase !== 'insurance') return { ok: false, text: mt.notInsuranceTime };
       const amount = Math.floor(Number(args.amount ?? 0));
-      if (!Number.isFinite(amount) || amount < 0) return { ok: false, text: mt.insuranceNotInteger };
       const maxIns = Math.floor(bj.bet / 2);
-      if (amount > maxIns) return { ok: false, text: mt.insuranceMaxIs(maxIns) };
       const idlerChips = bj.aiRole === 'player' ? this.state!.ai.chips : this.state!.player.chips;
-      if (amount > idlerChips) return { ok: false, text: mt.cannotAffordInsurance(idlerChips, amount) };
+      const error = blackjackInsuranceError(amount, bj.bet, idlerChips);
+      if (error === 'invalid-amount') return { ok: false, text: mt.insuranceNotInteger };
+      if (error === 'over-limit') return { ok: false, text: mt.insuranceMaxIs(maxIns) };
+      if (error === 'over-balance') return { ok: false, text: mt.cannotAffordInsurance(idlerChips, amount) };
       bj.insurance = amount;
       this.notifyAction(amount > 0 ? mt.insuranceBought(amount) : mt.insuranceDeclined);
       return await this.resolveInsurance();

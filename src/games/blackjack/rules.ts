@@ -16,6 +16,15 @@ export interface BlackjackHandResult {
 }
 
 export type BlackjackPlayerAction = 'double' | 'split' | 'surrender';
+export type BlackjackInsuranceError = 'invalid-amount' | 'over-limit' | 'over-balance';
+
+export function blackjackInsuranceError(amount: number, bet: number, availableChips: number): BlackjackInsuranceError | null {
+  if (!Number.isFinite(amount) || amount < 0) return 'invalid-amount';
+  if (amount > Math.floor(bet / 2)) return 'over-limit';
+  if (amount > availableChips) return 'over-balance';
+  return null;
+}
+
 export type BlackjackActionError =
   | 'double-two-cards-only'
   | 'double-over-max'

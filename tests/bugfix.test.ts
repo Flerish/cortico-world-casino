@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { parseOnlineMessage } from '../src/online-protocol.ts';
 import { RemoteBlackjack } from '../src/remote-blackjack.ts';
 import { RemoteHoldem } from '../src/remote-holdem.ts';
-import { blackjackActionError, blackjackHandResult } from '../src/games/blackjack/rules.ts';
+import { blackjackActionError, blackjackHandResult, blackjackInsuranceError } from '../src/games/blackjack/rules.ts';
 import { holdemBettingRange, holdemDisplayedPot, holdemSettlement, holdemWagerError } from '../src/games/holdem/rules.ts';
 import { CASINO_TOOL_DECLS, CasinoWorld } from '../src/world.ts';
 import { CASINO } from '../src/definition.ts';
@@ -35,6 +35,17 @@ describe('bug1: handoff 筹码账本允许负数', () => {
     expect(parseOnlineMessage('@casino handoff chips=111:980,222:1020 hands=1')).not.toBeNull();
     expect(parseOnlineMessage('@casino handoff chips=abc:1,222:2 hands=1')).toBeNull();
     expect(parseOnlineMessage('@casino handoff chips=111:1 hands=1')).toBeNull();
+  });
+});
+
+describe('经典 21 点保险校验规则', () => {
+  it('限制保险为半注、非负整数金额且不超过可用筹码', () => {
+    expect(blackjackInsuranceError(0, 101, 100)).toBeNull();
+    expect(blackjackInsuranceError(50, 101, 100)).toBeNull();
+    expect(blackjackInsuranceError(51, 101, 100)).toBe('over-limit');
+    expect(blackjackInsuranceError(20, 100, 19)).toBe('over-balance');
+    expect(blackjackInsuranceError(-1, 100, 100)).toBe('invalid-amount');
+    expect(blackjackInsuranceError(Number.NaN, 100, 100)).toBe('invalid-amount');
   });
 });
 
