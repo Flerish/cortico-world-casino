@@ -132,6 +132,20 @@ it.each(['好友列表', '德州', '21 点客座', '21 点庄家', '抽鬼牌', 
 
     expect(root.querySelector('.seatstats, .history, .pickable, .betbuild, .btnrow')).toBeNull();
     expect([...root.querySelectorAll('button')].every(b => b.closest('.casino-topbar, .spectate-bar'))).toBe(true);
+    expect(root.querySelector('.table-activity')).toBeNull();
+    if (scenario === '德州') {
+      Object.assign(session, { activity: [
+        { round: 1, self: true, street: 'preflop', action: 'call' },
+        { round: 1, self: false, street: 'flop', action: 'bet', amount: 20 },
+      ] });
+      await tick(); await tick();
+      const log = root.querySelector('.table-activity')!;
+      expect(log.querySelector('summary')?.textContent).toContain('本场动态');
+      expect(log.querySelectorAll('li')).toHaveLength(2);
+      expect(log.querySelector('li')?.textContent).toContain('第 1 手 · 翻牌 · 对方 下注 20');
+      expect(log.textContent).toContain('我方 AI 跟注');
+      expect(log.textContent).not.toMatch(/[♣♦♥♠]/);
+    }
     if (scenario.startsWith('21 点')) {
       const bank = scenario === '21 点庄家';
       expect(root.querySelector('.casino-round')?.textContent).toContain(bank ? '本手你是庄家' : '本手对方坐庄');

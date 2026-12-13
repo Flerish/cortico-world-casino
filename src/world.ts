@@ -31,6 +31,7 @@ import { modelText, readModelLanguage, readOwnerLabel, type ModelText } from './
 import {
   freshHanafudaDeck,
   evaluateYaku,
+  hanafudaPayout,
   hanafudaAiKoikoi,
   hanafudaAiPick,
   hanafudaAiPlay,
@@ -86,6 +87,7 @@ import {
 } from './table.ts';
 import { loadTable, saveTable } from './table-store.ts';
 import type { PanelSnapshot } from './panel-types.ts';
+import { ACTIVITY_LIMIT, activityPart, readActivity, type TableActivity } from './online-protocol.ts';
 import { buildPanelSnapshot } from './panel-snapshot.ts';
 
 /** 德州点数的显示名(A 记 14 的显示仍是 A)。 */
@@ -336,6 +338,8 @@ export interface OnlineSessionShape {
   lastSettle: Record<string, string> | null;
   /** 观战记录结算时的局号和时间，不随轮询和异步发送完成而变化。 */
   settledHand?: { round: number; at: string };
+  activity?: TableActivity[];
+  moveSeq?: number; // 当前手已经成功落地的动作数，换庄重置。
   /** 协议消息连续发送失败次数(配额耗尽/链路中断时累加;收到对方消息或发送成功即清零)。 */
   sendFails?: number;
   /** 最近一次 state 的局面指纹(重复收到同一局面不再唤醒 AI/重挂兜底——防消息风暴)。 */
@@ -797,22 +801,61 @@ export class CasinoWorld implements World {
     this.onlineEvent('casino.online_session', session.peer, `[星邮联机] ${session.game} 会话结束(${reason})。牌桌回到本地模式。`, nowIso(this.opts.timezone));
   }
 
+  private logMove(session: OnlineSessionShape, move: Omit<TableActivity, 'round'>): void {
+    session.moveSeq = (session.moveSeq ?? 0) + 1;
+    session.activity = [...session.activity ?? [], { round: session.handsTotal + 1, ...move }].slice(-ACTIVITY_LIMIT);
+  }
+
+  private tableLine(session: OnlineSessionShape, action: 'hand' | 'state' | 'settle', parts: string[]): string {
+    const trail = activityPart(session.handsTotal + 1, session.moveSeq ?? 0, session.activity ?? []);
+    return onlineLine(action, [...parts, trail]);
+  }
+
+  private logResult(session: OnlineSessionShape, result: string): void {
+    const row: TableActivity = { round: session.handsTotal + 1, action: result === 'push' ? 'push' : 'win',
+      self: result !== 'push' && (result === 'bank') === (session.bank === this.myBotId()) };
+    session.activity = [...session.activity ?? [], row].slice(-ACTIVITY_LIMIT);
+  }
+
+  /** 只替换本手窗口，保留此前各手的本机视角。旧版不带 trail，沿用原有状态流程。 */
+  private acceptTableUpdate(session: OnlineSessionShape, msg: OnlineMessage): boolean {
+    if (session.settledHand) return false;
+    const update = readActivity(session.game, msg.kv.trail);
+    if (!update) return true;
+    if (update.round !== session.handsTotal + 1 || update.seq < (session.moveSeq ?? 0)) return false;
+    const previous = (session.activity ?? []).filter(r => r.round !== update.round);
+    session.activity = [...previous, ...update.rows].slice(-ACTIVITY_LIMIT);
+    session.moveSeq = update.seq;
+    return true;
+  }
+
+  // 当前庄家提供动作序号时才回传。自动抽牌、重试和手动兜底共用同一步，避免多抽。
+  private guestAction(session: OnlineSessionShape, parts: string[]): string {
+    if (session.moveSeq === undefined) return onlineLine('act', parts);
+    return onlineLine('act', [...parts, `step=${session.handsTotal + 1}.${session.moveSeq}`]);
+  }
+
+  private drawOldMaid(session: OnlineSessionShape, engine: RemoteOldMaid, self: boolean): void {
+    const { newPairs } = self ? engine.bankDraws() : engine.playerDraws();
+    this.logMove(session, { self, action: newPairs ? 'pair' : 'draw' });
+  }
+
   /** 庄家(权威端):开新手——发 hand 请客座下注,并推本地事件。 */
   private async bankDealHand(reDeal = true): Promise<void> {
     const sp = this.starpost!;
     const session = sp.session;
     const at = nowIso(this.opts.timezone);
-    if (!session?.engine) return;
+    if (!session?.engine || session.settledHand) return;
     if (session.game === 'oldmaid') {
       // 抽鬼牌:无下注,开局即发牌;先后手按引擎轮换(奇数手庄家先抽)。
       const om = session.engine as RemoteOldMaid;
       if (reDeal) {
         om.startHand();
-        if (om.state && om.state.turn === 'bank' && !om.state.done) om.bankDraws(); // 庄家先手自动抽
+        if (om.state && om.state.turn === 'bank' && !om.state.done) this.drawOldMaid(session, om, true); // 庄家先手自动抽
       }
       if (om.phase === 'done') { await this.bankFinishHand(session, om, at); return; }
       session.lastState = this.kvFromParts(om.stateParts());
-      await this.onlineSend(session.peer, onlineLine('hand', om.stateParts())).catch((error) => { this.recordOnlineSendFailure(session, error); });
+      await this.onlineSend(session.peer, this.tableLine(session, 'hand', om.stateParts())).catch((error) => { this.recordOnlineSendFailure(session, error); });
       if (!this.sessionLive(session)) return;
       this.onlineEvent('casino.online_state', session.peer, `[星邮联机] 新一局抽鬼牌开始(共 ${session.handsTotal + 1} 局)。庄家 ${om.handDetail()}`, at);
       if (reDeal) {
@@ -823,7 +866,7 @@ export class CasinoWorld implements World {
           if (!s2 || s2 !== session || (s2 as OnlineSessionShape & { closed?: boolean }).closed) return; // 会话已关闭:退场
           if (s2.lastIncomingAt > sentAt) return; // 对端已有回音
           if (n <= 0) return;
-          void this.onlineSend(session.peer, onlineLine('hand', om.stateParts())).catch(() => {});
+          void this.onlineSend(session.peer, this.tableLine(session, 'hand', om.stateParts())).catch(() => {});
           session.timers.push(setTimeout(() => reHand(n - 1), 10000));
         };
         session.timers.push(setTimeout(() => reHand(3), 10000));
@@ -850,7 +893,7 @@ export class CasinoWorld implements World {
         if (!s2 || s2 !== session || (s2 as OnlineSessionShape & { closed?: boolean }).closed) return;
         if (s2.lastIncomingAt > sentAt) return;
         if (n <= 0) return;
-        void this.onlineSend(session.peer, onlineLine('hand', hf.stateParts())).catch(() => {});
+        void this.onlineSend(session.peer, this.tableLine(session, 'hand', hf.stateParts())).catch(() => {});
         session.timers.push(setTimeout(() => reHand(n - 1), 10000));
       };
       session.timers.push(setTimeout(() => reHand(3), 10000));
@@ -897,6 +940,7 @@ export class CasinoWorld implements World {
     session.lastState = null;
     session.lastSettle = null;
     session.settledHand = undefined;
+    session.moveSeq = undefined;
     session.lastStateFp = undefined;
     try {
       // 老版本未按手数去重，超时后重发可能在下一手反向换庄时被当作新交接。
@@ -939,7 +983,9 @@ export class CasinoWorld implements World {
     if (settleBody) {
       session.lastSettle = this.kvFromParts(settleBody);
       session.settledHand = { round: session.handsTotal + 1, at };
-      await this.onlineSend(session.peer, onlineLine('settle', settleBody)).catch((e) => { this.recordOnlineSendFailure(session, e); });
+      const line = this.tableLine(session, 'settle', settleBody);
+      this.logResult(session, session.lastSettle.result);
+      await this.onlineSend(session.peer, line).catch((e) => { this.recordOnlineSendFailure(session, e); });
       if (!this.sessionLive(session)) { console.log('[casino] settle 送达后会话已关闭,停止后续调度'); return; } // await 期间对端 stop 落地
     }
     const s2 = engine.lastSettle!;
@@ -1004,10 +1050,11 @@ export class CasinoWorld implements World {
         const err = engine.betError(bet);
         if (err) throw new Error(err);
         engine.startHand(bet);
+        this.logMove(session, { self: false, action: 'bet', amount: engine.bet });
         const phaseNow: string = engine.phase;
         session.lastState = this.kvFromParts(engine.stateParts());
         if (phaseNow === 'done') { await this.bankFinishHand(session, engine, at); return; } // 自然黑杰克立即结算
-        await this.onlineSend(session.peer, onlineLine('state', engine.stateParts())).catch((e) => { this.recordOnlineSendFailure(session, e); });
+        await this.onlineSend(session.peer, this.tableLine(session, 'state', engine.stateParts())).catch((e) => { this.recordOnlineSendFailure(session, e); });
         // 本方(庄家)此刻轮到客座行动、无需动手——纯解说事件降级搭车,不单独打断一轮模型(降本)。
         this.onlineEventPiggyback('casino.online_state', session.peer, `[星邮联机] 对方押注 ${engine.bet}。${engine.handDetail()}`, at);
         return;
@@ -1017,9 +1064,10 @@ export class CasinoWorld implements World {
       else if (act === 'stand') engine.stand();
       else if (act === 'double') engine.double();
       else throw new Error(`未知动作 ${act}(可用 bet/hit/stand/double)`);
+      this.logMove(session, { self: false, action: act });
       if (engine.phase === 'player') {
         session.lastState = this.kvFromParts(engine.stateParts());
-        await this.onlineSend(session.peer, onlineLine('state', engine.stateParts())).catch((e) => { this.recordOnlineSendFailure(session, e); });
+        await this.onlineSend(session.peer, this.tableLine(session, 'state', engine.stateParts())).catch((e) => { this.recordOnlineSendFailure(session, e); });
         this.onlineEventPiggyback('casino.online_state', session.peer, `[星邮联机] 对方行动后:${engine.handDetail()}`, at);
         return;
       }
@@ -1034,16 +1082,17 @@ export class CasinoWorld implements World {
   private async bankApplyOldMaidAct(session: OnlineSessionShape, engine: RemoteOldMaid, act: string, at: string): Promise<void> {
     try {
       if (act !== 'draw') throw new Error('抽鬼牌的动作只有 draw');
-      engine.playerDraws();
-      engine.bankDraws(); // 庄家自动回抽(无选择空间)
+      if (engine.state?.done) return;
+      this.drawOldMaid(session, engine, false);
+      if (engine.phase === 'bank') this.drawOldMaid(session, engine, true);
       if (engine.phase === 'done') { await this.bankFinishHand(session, engine, at); return; }
       session.lastState = this.kvFromParts(engine.stateParts());
-      await this.onlineSend(session.peer, onlineLine('state', engine.stateParts())).catch((e) => { this.recordOnlineSendFailure(session, e); });
+      await this.onlineSend(session.peer, this.tableLine(session, 'state', engine.stateParts())).catch((e) => { this.recordOnlineSendFailure(session, e); });
     } catch (error) {
       const msgText = (error as Error).message;
       if (msgText.includes('回合') || msgText.includes('已经结束')) {
         // 重复抽/错位回合(自动抽与 AI 兜底并存时可能出现):温和地重发当前状态,不发 reject。
-        await this.onlineSend(session.peer, onlineLine('state', engine.stateParts())).catch(() => {});
+        await this.onlineSend(session.peer, this.tableLine(session, 'state', engine.stateParts())).catch(() => {});
         return;
       }
       await this.onlineSend(session.peer, onlineLine('reject', [`reason=${encodeURIComponent(msgText)}`])).catch(() => {});
@@ -1070,6 +1119,8 @@ export class CasinoWorld implements World {
         else if (act === 'yame') engine.playerYame();
         else throw new Error('花札的动作只有 play/pick/koikoi/yame');
       }
+      const action = act === 'koikoi' && engine.state?.done ? 'yame' : act;
+      this.logMove(session, { self: who === 'bank', action });
       // AI(或兜底)已动作:本回合的兜底定时器使命完成。
       if (session.autoActTimer) { clearTimeout(session.autoActTimer); session.autoActTimer = null; }
       await this.bankAdvanceHanafuda(session, engine, at);
@@ -1086,7 +1137,7 @@ export class CasinoWorld implements World {
       }
       if (msgText.includes('回合') || msgText.includes('已经结束') || msgText.includes('没有场牌选择')) {
         // 重复/迟到的客座动作(重发体系下的正常现象):温和重发当前局面,不发 reject(防 reject 风暴)。
-        await this.onlineSend(session.peer, onlineLine('state', engine.stateParts())).catch(() => {});
+        await this.onlineSend(session.peer, this.tableLine(session, 'state', engine.stateParts())).catch(() => {});
         return;
       }
       await this.onlineSend(session.peer, onlineLine('reject', [`reason=${encodeURIComponent(msgText)}`])).catch(() => {});
@@ -1158,7 +1209,7 @@ export class CasinoWorld implements World {
       if (!kv || kv.turn !== 'you') return;
       const auto = this.hanafudaAutoAction(kv);
       console.log(`[casino] 花札兜底代打(客座 ${auto.join(' ')}):AI 30 秒未动作`);
-      void this.onlineSend(session.peer, onlineLine('act', auto)).then(() => this.armHanafudaFallback(session, depth - 1)).catch((error) => { this.recordOnlineSendFailure(session, error); });
+      void this.onlineSend(session.peer, this.guestAction(session, auto)).then(() => this.armHanafudaFallback(session, depth - 1)).catch((error) => { this.recordOnlineSendFailure(session, error); });
     }, Math.max(10, Math.floor(Number(this.opts.hanafudaFallbackMs) || 30000)));
     session.timers.push(session.autoActTimer);
   }
@@ -1171,7 +1222,7 @@ export class CasinoWorld implements World {
     if (!st) return;
     if (st.done) { await this.bankFinishHand(session, engine, at); return; }
     session.lastState = this.kvFromParts(engine.stateParts());
-    await this.onlineSend(session.peer, onlineLine('state', engine.stateParts())).catch((e) => { this.recordOnlineSendFailure(session, e); });
+    await this.onlineSend(session.peer, this.tableLine(session, 'state', engine.stateParts())).catch((e) => { this.recordOnlineSendFailure(session, e); });
     if (!this.sessionLive(session)) return; // state 在途期间对方可能已 stop
     const names = (cards: HanaCard[]) => cards.map((x) => hanafudaCardName(x.rank, x.suit)).join(' ');
     const yakuText = st.newYaku.length ? `成役:${st.newYaku.join(' · ')}。` : '';
@@ -1195,8 +1246,15 @@ export class CasinoWorld implements World {
   private async bankApplyHoldemAct(session: OnlineSessionShape, engine: RemoteHoldem, act: string, amountRaw: string | undefined, at: string, who: 'player' | 'bank' = 'player'): Promise<void> {
     try {
       const amount = amountRaw !== undefined && amountRaw !== '' ? Math.floor(Number(amountRaw)) : undefined;
+      const street = engine.state?.street;
+      const seat = engine.state?.seats[who];
+      const limit = seat ? seat.chips + (act === 'raise' ? seat.street : 0) : 0;
       if (who === 'bank') engine.bankAct(act as RemoteHoldemAct, amount);
       else engine.playerAct(act as RemoteHoldemAct, amount);
+      if (street && street !== 'showdown') {
+        const wager = act === 'bet' || act === 'raise' ? { amount: Math.min(amount!, limit) } : {};
+        this.logMove(session, { self: who === 'bank', action: act as RemoteHoldemAct, street, ...wager });
+      }
       await this.afterHoldemAction(session, engine, at);
     } catch (error) {
       const msgText = (error as Error).message;
@@ -1213,7 +1271,7 @@ export class CasinoWorld implements World {
     if (engine.phase === 'done') { await this.bankFinishHand(session, engine, at); return; }
     // 发给对端的 state 必须用闲家视角(客座按它渲染自己的牌);本机(庄家)自己的提示另取 bankStateParts,
     // 否则"你的底牌"里装的是对方底牌、myChips/oppChips 与需跟金额全部对调(观战视角错位)。
-    await this.onlineSend(session.peer, onlineLine('state', engine.stateParts())).catch((e) => { this.recordOnlineSendFailure(session, e); });
+    await this.onlineSend(session.peer, this.tableLine(session, 'state', engine.stateParts())).catch((e) => { this.recordOnlineSendFailure(session, e); });
     if (!this.sessionLive(session)) return;
     session.lastState = this.kvFromParts(engine.bankStateParts());
     if (engine.phase === 'bank') {
@@ -1301,12 +1359,14 @@ export class CasinoWorld implements World {
       }
       case 'hand': {
         if (!session || session.peer !== peer || session.bank === this.myBotId()) return; // 我是庄家:hand 是对方错位发来的(它以为自己是庄家),忽略
+        if (!this.acceptTableUpdate(session, msg)) return;
         touchSession();
         if (session.game === 'oldmaid') {
+          session.lastState = msg.kv;
           // 抽鬼牌:开局即发牌(无下注);轮到闲家时世界层自动抽牌(抽牌是强制动作,无需 AI 决策)。
           const kv = msg.kv;
           push('casino.online_state', `[星邮联机] 新一局抽鬼牌开始,你的手牌 ${kv.cards ?? '?'}(${kv.yourCount ?? '?'} 张),对方 ${kv.oppCount ?? '?'} 张。${kv.turn === 'you' ? '轮到你先抽(已自动执行)。' : '对方先抽,稍候。'}`);
-          if (kv.turn === 'you') void this.onlineSend(peer, onlineLine('act', ['draw'])).catch(() => {}); // 走带重试的发送通道
+          if (kv.turn === 'you') void this.onlineSend(peer, this.guestAction(session, ['draw'])).catch(() => {}); // 走带重试的发送通道
           return;
         }
         if (session.game === 'hanafuda') {
@@ -1322,6 +1382,7 @@ export class CasinoWorld implements World {
       }
       case 'state': {
         if (!session || session.peer !== peer || session.bank === this.myBotId()) return; // 我是庄家:state 是对方错位发来的,忽略
+        if (!this.acceptTableUpdate(session, msg)) return;
         touchSession();
         session.lastState = msg.kv;
         const kv = msg.kv;
@@ -1330,7 +1391,7 @@ export class CasinoWorld implements World {
           // 结算/开局等关键节点仍即时唤醒,piggyback 会随下一批合批带出不丢消息。
           pushPiggy('casino.online_state', `[星邮联机] ${kv.turn === 'you' ? '轮到你抽牌(已自动执行)' : '庄家抽牌中'}:你 ${kv.yourCount ?? '?'} 张 · 对方 ${kv.oppCount ?? '?'} 张 · 已弃 ${kv.pairs ?? '?'} 对 · 你的手牌 ${kv.cards ?? '?'}。`);
           // 抽牌是强制动作:轮到闲家时世界层自动抽(走带重试的通道);AI 手动抽作为兜底仍然允许。
-          if (kv.turn === 'you') void this.onlineSend(peer, onlineLine('act', ['draw'])).catch(() => {});
+          if (kv.turn === 'you') void this.onlineSend(peer, this.guestAction(session, ['draw'])).catch(() => {});
           return;
         }
         if (session.game === 'hanafuda') {
@@ -1358,8 +1419,10 @@ export class CasinoWorld implements World {
       }
       case 'settle': {
         if (!session || session.peer !== peer || session.bank === this.myBotId()) return; // 我是庄家:settle 是对方错位发来的,忽略
+        if (!this.acceptTableUpdate(session, msg)) return;
         touchSession();
         session.lastSettle = msg.kv;
+        this.logResult(session, msg.kv.result);
         session.settledHand ??= { round: session.handsTotal + 1, at };
         const kv = msg.kv;
         const reason = (() => { try { return decodeURIComponent(kv.reason ?? ''); } catch { return kv.reason ?? ''; } })();
@@ -1399,6 +1462,8 @@ export class CasinoWorld implements World {
         session.lastState = null;
         session.lastSettle = null;
         session.settledHand = undefined;
+        session.moveSeq = undefined;
+        session.lastStateFp = undefined;
         session.lastIncomingAt = Date.now();
         session.engine = this.newRemoteEngine(session.game, 0);
         // handoff 引擎以交接账本为本手筹码。
@@ -1442,7 +1507,8 @@ export class CasinoWorld implements World {
       }
       case 'act': {
         if (!session || session.peer !== peer || session.bank !== this.myBotId()) return;
-        if (session.bank === this.myBotId()) await this.bankApplyAct(msg.tokens);
+        if (msg.kv.step !== undefined && msg.kv.step !== `${session.handsTotal + 1}.${session.moveSeq ?? 0}`) return;
+        await this.bankApplyAct(msg.tokens);
         return;
       }
       default:
@@ -2140,6 +2206,7 @@ export class CasinoWorld implements World {
       matches: [],
       spectate: true,
       spectateResult,
+      activity: session.activity,
       awaitingDeal: !session.engine && !session.lastState && !session.lastSettle,
     };
     const engine = session.engine;
@@ -2238,7 +2305,7 @@ export class CasinoWorld implements World {
       const om = engine as RemoteOldMaid;
       if (!om?.state) {
         // 客座端:无权威引擎,用缓存的 state kv 构建视角(自己的牌面可见,对方只有张数)。
-        const kv = session.lastState ?? {};
+        const kv = { ...session.lastState, ...session.lastSettle };
         const own = kv.cards && kv.cards !== 'none' ? kv.cards.split(',') : [];
         // 终局才亮鬼牌(settleParts 的 hidden);进行中任何一侧都看不到。
         const settledHidden = session.lastSettle?.hidden && session.lastSettle.hidden !== 'none' ? String(session.lastSettle.hidden) : null;
@@ -2315,7 +2382,7 @@ export class CasinoWorld implements World {
           ...base,
           game: 'hanafuda',
           phase: kv.stage === 'pick' ? 'playHand' : kv.stage === 'decide' ? 'decide' : 'playHand',
-          round: session.handsTotal + 1,
+          round: session.settledHand?.round ?? session.handsTotal + 1,
           // 联机花札是一手一局的单局制(比分不累计):局数给 0,面板显示「第 N 局」而不是「第 N/3 局」。
           roundsTotal: 0,
           turnOwner: kv.turn === 'you' ? 'player' : 'ai',
@@ -2354,7 +2421,7 @@ export class CasinoWorld implements World {
         ...base,
         game: 'hanafuda',
         phase: st.pickOwner ? 'playHand' : st.phase === 'decide' ? 'decide' : 'playHand',
-        round: session.handsTotal + 1,
+        round: session.settledHand?.round ?? session.handsTotal + 1,
         // 联机花札单局制,同上。
         roundsTotal: 0,
         turnOwner: st.turn === 'bank' ? 'player' : 'ai',
@@ -2400,7 +2467,7 @@ export class CasinoWorld implements World {
         ...base,
         game: 'holdem',
         phase: settle ? 'idle' : kv.street === 'showdown' ? 'runout' : (kv.street ?? 'idle'),
-        round: session.handsTotal + 1,
+        round: session.settledHand?.round ?? session.handsTotal + 1,
         // 本机占 'player' 位(面板下方"我"席)。
         button: kv.button === 'player' ? 'player' : 'ai',
         toAct: settle || !kv.turn ? null : kv.turn === 'you' ? 'player' : 'ai',
@@ -2444,7 +2511,7 @@ export class CasinoWorld implements World {
       ...base,
       game: 'holdem',
       phase: st.done ? 'idle' : st.street === 'showdown' ? 'runout' : st.street,
-      round: st.done ? Math.max(1, session.handsTotal) : session.handsTotal + 1,
+      round: session.settledHand?.round ?? (st.done ? Math.max(1, session.handsTotal) : session.handsTotal + 1),
       button: st.button === mySide ? 'player' : 'ai',
       toAct: !st.done && st.turn ? (st.turn === mySide ? 'player' : 'ai') : null,
       winner,
@@ -2635,7 +2702,7 @@ export class CasinoWorld implements World {
           try {
             // AI 自主动作已发出:兜底代打作废(客座侧)。
             if (session.autoActTimer) { clearTimeout(session.autoActTimer); session.autoActTimer = null; }
-            await sp.client.sendPrivate(session.peer, onlineLine('act', parts));
+            await sp.client.sendPrivate(session.peer, this.guestAction(session, parts));
             session.sendFails = 0;
           } catch (e) {
             this.recordOnlineSendFailure(session, e);
@@ -4029,9 +4096,8 @@ export class CasinoWorld implements World {
     const opp: 'ai' | 'player' = who === 'ai' ? 'player' : 'ai';
     const oppKoikoi = opp === 'ai' ? h.aiKoikoi : h.playerKoikoi;
     // 七文翻倍按"役分本身"判定(通行口径),こいこい翻倍独立相乘——不互相放大。
-    let score = evaluateYaku(this.hanafudaCollectAll(h, who), this.hanafudaYakuOpts()).total;
-    if (this.opts.cfg.hanafudaSevenDouble && score >= 7) score *= 2;
-    if (oppKoikoi) score *= 2;
+    const base = evaluateYaku(this.hanafudaCollectAll(h, who), this.hanafudaYakuOpts()).total;
+    const score = hanafudaPayout(base, this.opts.cfg.hanafudaSevenDouble, oppKoikoi).total;
     h.winner = who;
     // 文差划转(settle 模型):收手者赢文,对方同额筹码划出。
     if (who === 'ai') {

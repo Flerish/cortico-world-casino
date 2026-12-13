@@ -58,6 +58,43 @@ async function mountHoldem(tablePatch: Record<string, unknown> | null) {
   };
 }
 
+it('半池和满池按跟注后底池预填本街目标，确认后才提交', async () => {
+  const ui = await mountHoldem({
+    phase: 'flop', round: 1, toAct: 'player', currentBet: 20, minRaise: 20,
+    community: [card(7, 3), card(2, 3), card(4, 0)],
+    ai: { cards: [card(4, 3), card(1, 1)], committed: 40, street: 20, acted: true, folded: false, allIn: false },
+    player: { cards: [card(12, 0), card(7, 1)], committed: 20, street: 0, acted: false, folded: false, allIn: false },
+  });
+  try {
+    const input = ui.root.querySelector<HTMLInputElement>('.betinput')!;
+    ui.byText('半池')!.click();
+    expect(input.value).toBe('60');
+    ui.byText('满池')!.click();
+    expect(input.value).toBe('100');
+    expect(ui.calls.mock.calls.some(([name]) => name === 'action')).toBe(false);
+    ui.byText('加注到 100')!.click();
+    expect(ui.calls).toHaveBeenLastCalledWith('action', [{ action: 'raise', amount: 100 }]);
+  } finally { await ui.close(); }
+});
+
+it.each([true, false])('最佳五张仅实际摊牌显示，弃牌=%s', async byFold => {
+  const ui = await mountHoldem({
+    phase: 'idle', round: 1, winner: 'player', toAct: null, revealHole: !byFold, byFold,
+    community: [card(1,0), card(2,0), card(3,0), card(4,0), card(9,1)],
+    player: { cards: [card(5,0),card(8,2)], committed: 0, street: 0, acted: true, folded: false, allIn: false },
+    ai: { cards: [card(13,1),card(13,2)], committed: 0, street: 0, acted: true, folded: byFold, allIn: false },
+  });
+  try {
+    expect(ui.root.querySelectorAll('.cards .best-self')).toHaveLength(byFold ? 0 : 5);
+    expect(ui.root.querySelectorAll('.cards .best-peer')).toHaveLength(byFold ? 0 : 5);
+    if (byFold) expect(ui.root.querySelector('.he-best')).toBeNull();
+    else {
+      expect(ui.root.querySelector('.he-best .best-self')?.textContent).toContain('同花顺(5 高)');
+      expect(ui.root.querySelector('.he-best .best-peer')?.textContent).toContain('一对 K');
+    }
+  } finally { await ui.close(); }
+});
+
 it('德州面板：AI 在新一街下注后必须给出跟注，过牌置灰，底池标出未跟注部分', async () => {
   // 复现反馈现场：翻牌双方各投 210，转牌人类过牌后 AI 下注 140。
   const ui = await mountHoldem({

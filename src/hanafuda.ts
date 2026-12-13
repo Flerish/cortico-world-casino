@@ -105,6 +105,12 @@ export interface YakuHit {
   points: number;
 }
 
+/** 先看原始役分是否满七，再独立叠加对方喊过继续的倍数。 */
+export function hanafudaPayout(base: number, sevenDouble: boolean, oppKoikoi: boolean) {
+  const seven = sevenDouble && base >= 7;
+  return { base, seven, oppKoikoi, total: base * (seven ? 2 : 1) * (oppKoikoi ? 2 : 1) };
+}
+
 export interface YakuResult {
   hits: YakuHit[];
   total: number;

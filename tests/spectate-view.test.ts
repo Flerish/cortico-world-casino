@@ -7,6 +7,9 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { RemoteBlackjack } from '../src/remote-blackjack.ts';
+import { RemoteOldMaid } from '../src/remote-oldmaid.ts';
+import { RemoteHanafuda } from '../src/remote-hanafuda.ts';
+import { parseOnlineMessage, type OnlineMessage } from '../src/online-protocol.ts';
 import { RemoteHoldem } from '../src/remote-holdem.ts';
 import { formatCard } from '../src/cards.ts';
 import { CasinoWorld } from '../src/world.ts';
@@ -77,6 +80,157 @@ const bjDeck = [
 let scratchDir = '';
 beforeEach(() => {
   scratchDir = join(tmpdir(), `casino-spectate-${process.pid}-${Math.random().toString(36).slice(2)}`);
+});
+
+// 两端各自使用本机 ID，把庄家实际发出的协议行交给另一端解析。
+async function pair(game: string, engine: RemoteBlackjack | RemoteOldMaid | RemoteHoldem | RemoteHanafuda) {
+  const bank = await makeWorld(scratchDir);
+  const guest = await makeWorld(scratchDir + '-guest');
+  const sent: string[] = [], replies: string[] = [];
+  const host = baseSession(game, { engine });
+  setSession(bank, host);
+  setSession(guest, baseSession(game, { peer: ME }));
+  Object.assign(bank, { onlineSend: async (_: string, line: string) => { sent.push(line); } });
+  Object.assign(guest, { myBotId: () => PEER, onlineSend: async (_: string, line: string) => { replies.push(line); } });
+  const deliver = (world: CasinoWorld, line: string) => {
+    const msg = parseOnlineMessage(line);
+    expect(msg).not.toBeNull();
+    return (world as unknown as { handleOnlineMessage(peer: string, msg: OnlineMessage, at: string): Promise<void> })
+      .handleOnlineMessage(world === bank ? PEER : ME, msg!, new Date().toISOString());
+  };
+  return { bank, guest, host, sent, replies,
+    receive: (line = sent.at(-1)!) => deliver(guest, line),
+    act: (line: string) => deliver(bank, `@casino act ${line}`),
+    close: async () => { await guest.stop(); await bank.stop(); } };
+}
+
+describe('观战公开动态', () => {
+  it('德州只记成功动作和本街金额，重发与换庄不颠倒旧视角', async () => {
+    const hd = new RemoteHoldem({ bigBlind: 10, bankChips: 500, playerChips: 500 });
+    hd.startHand();
+    const p = await pair('holdem', hd);
+    try {
+      const api = p.bank as unknown as {
+        bankApplyHoldemAct(s: unknown, e: RemoteHoldem, act: string, amount: string | undefined, at: string, who: 'bank'): Promise<void>;
+        bankHandoff(): Promise<void>;
+      };
+      const local = (act: string, amount?: string) => api.bankApplyHoldemAct(p.host, hd, act, amount, new Date().toISOString(), 'bank');
+      await local('check');
+      expect(view(p.bank).activity ?? []).toEqual([]);
+      await local('raise', '30');
+      const first = p.sent.at(-1)!;
+      await p.receive(); await p.receive();
+      expect(view(p.guest).activity).toEqual([{ round: 1, self: false, action: 'raise', amount: 30, street: 'preflop' }]);
+      await p.act('call'); await p.receive();
+      await p.receive(first);
+      expect(view(p.guest).activity.at(-1)).toEqual({ round: 1, self: true, action: 'call', street: 'preflop' });
+      await p.act('bet 40'); await p.receive();
+      await local('fold'); await p.receive();
+      expect(view(p.guest).aiCards).toBeNull();
+      expect(view(p.guest).activity.map((m: any) => m.action)).toEqual(['raise', 'call', 'bet', 'fold', 'win']);
+      expect(view(p.guest).activity.at(-2).street).toBe('flop');
+      expect(JSON.stringify(view(p.guest).activity)).not.toMatch(/[♠♥♦♣]/);
+      const history = view(p.bank).activity;
+      await api.bankHandoff(); await p.receive();
+      expect(view(p.bank).activity).toEqual(history);
+      expect(view(p.guest).activity[0].self).toBe(false);
+      await p.receive(first);
+      expect(view(p.guest).activity).toHaveLength(5);
+    } finally { await p.close(); }
+  });
+
+  it('21 点旧消息照常显示，异常流水不进入面板，重复结算只记一次', async () => {
+    const bj = new RemoteBlackjack({ bankChips: 500, playerChips: 500, minBet: 10, maxBet: 100, dealerHitsSoft17: false, deck: bjDeck });
+    const p = await pair('blackjack', bj);
+    try {
+      await p.receive('@casino state bet=10 cards=♣4,♦3');
+      await p.receive('@casino state bet=10 cards=♣4,♦3 trail=1.1,p:hit:♠K:');
+      expect(view(p.guest).activity ?? []).toEqual([]);
+      await p.act('bet 20'); await p.receive();
+      expect(view(p.guest).activity).toEqual([{ round: 1, self: true, action: 'bet', amount: 20 }]);
+      await p.act('stand'); await p.receive(); await p.receive();
+      expect(view(p.guest).activity.map((m: any) => m.action)).toEqual(['bet', 'stand', 'win']);
+    } finally { await p.close(); }
+  });
+
+  it('花札末手喊继续按收手记，结算后的桌面和动态仍是同一局', async () => {
+    const hf = new RemoteHanafuda({ bankChips: 500, playerChips: 500, rng: () => 0 });
+    hf.startHand();
+    Object.assign(hf.state!, { playerHand: [], phase: 'decide', turn: 'player', playerScore: 5 });
+    hf.state!.playerCollect.light = [1, 3, 8].map(rank => ({ rank, suit: 0, id: 0 }));
+    const p = await pair('hanafuda', hf);
+    try {
+      await p.act('koikoi'); await p.receive();
+      expect(p.host.handsTotal).toBe(1);
+      for (const world of [p.bank, p.guest]) {
+        expect(view(world).round).toBe(1);
+        expect(view(world).activity[0]).toMatchObject({ round: 1, action: 'yame' });
+        expect(view(world).activity.at(-1)).toMatchObject({ round: 1, action: 'win' });
+      }
+    } finally { await p.close(); }
+  });
+
+  it('花札出牌序号不进入动态', async () => {
+    const hf = new RemoteHanafuda({ bankChips: 500, playerChips: 500, rng: () => 0 });
+    hf.startHand();
+    const p = await pair('hanafuda', hf);
+    try {
+      await p.act('play 3'); await p.receive();
+      expect(view(p.guest).activity).toEqual([{ round: 1, self: true, action: 'play' }]);
+      expect(view(p.bank).activity).toEqual([{ round: 1, self: false, action: 'play' }]);
+    } finally { await p.close(); }
+  });
+
+  it('正常回抽可反复拿到同一张牌，重发同一步不多抽，动态只留最近 12 条', async () => {
+    // 庄家有落单的 3，双方每次都取末张，回抽后牌面和之前完全相同。
+    const om = new RemoteOldMaid({ bankChips: 500, playerChips: 500, stake: 10, rng: () => 0.99, deck: [
+      { rank: 4, suit: 0 }, { rank: 3, suit: 0 }, { rank: 4, suit: 1 }, { rank: 2, suit: 1 },
+      { rank: 2, suit: 0 }, { rank: 1, suit: 1 }, { rank: 1, suit: 0 }, { rank: 3, suit: 1 },
+    ] });
+    const p = await pair('oldmaid', om);
+    try {
+      await (p.bank as unknown as { bankDealHand(): Promise<void> }).bankDealHand();
+      await p.receive();
+      expect(view(p.guest).playerCards).toHaveLength(2);
+      expect(view(p.guest).hiddenCard).toBeNull();
+      for (let i = 0; i < 9; i++) {
+        const draw = p.replies.at(-1)!.slice('@casino act '.length);
+        await p.act(draw); await p.act(draw);
+        expect(p.sent).toHaveLength(i + 2);
+        await p.receive();
+        const rows = view(p.guest).activity;
+        expect(rows).toHaveLength(Math.min(12, 2 * (i + 1)));
+        expect(rows.at(-2)).toEqual({ round: 1, self: true, action: 'draw' });
+        expect(rows.at(-1)).toEqual({ round: 1, self: false, action: 'draw' });
+        expect(view(p.bank).activity).toHaveLength(rows.length);
+      }
+      expect(p.host.moveSeq).toBe(18);
+      expect(view(p.bank).hiddenCard).toBeNull();
+    } finally { await p.close(); }
+  });
+
+  it('客座成对空手后直接结算，重复抽牌不再回抽、拒绝或划账', async () => {
+    // 从尾部发牌，藏 ♣7，客座弃初始一对 2 后余 ♠5，庄家余 ♥5、♠7。
+    const om = new RemoteOldMaid({ bankChips: 500, playerChips: 500, stake: 10, rng: () => 0, deck: [
+      { rank: 2, suit: 1 }, { rank: 7, suit: 0 }, { rank: 2, suit: 0 },
+      { rank: 5, suit: 1 }, { rank: 5, suit: 0 }, { rank: 7, suit: 2 },
+    ] });
+    om.startHand();
+    expect(om.phase).toBe('player');
+    const p = await pair('oldmaid', om);
+    try {
+      await p.act('draw');
+      expect(p.sent[0]).toMatch(/^@casino settle /);
+      await p.act('draw');
+      expect(p.sent).toHaveLength(1);
+      expect(p.host.handsTotal).toBe(1);
+      expect(om.chips).toEqual({ bank: 490, player: 510 });
+      await p.receive(); await p.receive();
+      expect(view(p.guest)).toMatchObject({ playerCards: [], aiHandCount: 1, spectateResult: 'win', hiddenCard: '♣7' });
+      expect(view(p.guest).activity).toEqual([{ round: 1, self: true, action: 'pair' }, { round: 1, self: true, action: 'win' }]);
+      expect(view(p.bank).activity).toEqual([{ round: 1, self: false, action: 'pair' }, { round: 1, self: false, action: 'win' }]);
+    } finally { await p.close(); }
+  });
 });
 
 describe('联机 21 点:按庄/闲身份看牌', () => {

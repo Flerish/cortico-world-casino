@@ -51,6 +51,7 @@ export class RemoteOldMaid {
     if (this.state && !this.state.done) throw new Error('上一局还没结束');
     // 弃牌堆每局从零开始:跨局累计会让双方误判"哪些牌已经出现过",也会把上一局的牌当成本局弃牌。
     this.discards.length = 0;
+    this.lastSettle = null;
     const deck = this.opts.deck ? [...this.opts.deck] : shuffled(freshDeck(), this.rng);
     const hidden = deck.pop()!; // 藏一张(数组尾部)
     const firstDrawer: 'bank' | 'player' = this.handsPlayed % 2 === 0 ? 'player' : 'bank'; // 先后手逐局轮换
@@ -158,7 +159,7 @@ export class RemoteOldMaid {
     const s = this.lastSettle;
     const st = this.state!;
     // 终局亮牌:落单的鬼牌同伴归输家。
-    return [`result=${s.winner}`, `delta=${s.delta >= 0 ? '+' : ''}${s.delta}`, `chips=${s.bankChips}:${s.playerChips}`, `hands=${this.handsPlayed}`, `hidden=${formatCard(st.hidden)}`, `reason=${encodeURIComponent(s.reason)}`];
+    return [`result=${s.winner}`, `delta=${s.delta >= 0 ? '+' : ''}${s.delta}`, `chips=${s.bankChips}:${s.playerChips}`, `hands=${this.handsPlayed}`, `hidden=${formatCard(st.hidden)}`, `reason=${encodeURIComponent(s.reason)}`, `cards=${st.playerHand.map(formatCard).join(',') || 'none'}`, `oppCount=${st.bankHand.length}`, `pairs=${st.discards.length}`];
   }
 
   handDetail(): string {

@@ -3,6 +3,55 @@ export type OnlineGame = 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda';
 export const ONLINE_GAMES: readonly OnlineGame[] = ['blackjack', 'oldmaid', 'holdem', 'hanafuda'];
 export const ONLINE_PREFIX = '@casino';
 
+// 观战动态只允许公开动作、下注金额和下注街。牌码、选择序号和自由文本均不进入流水。
+const moves = {
+  blackjack: ['bet', 'hit', 'stand', 'double'], oldmaid: ['draw', 'pair'],
+  holdem: ['fold', 'check', 'call', 'bet', 'raise'], hanafuda: ['play', 'pick', 'koikoi', 'yame'],
+} as const;
+const streets = ['preflop', 'flop', 'turn', 'river'] as const;
+export type PublicMove = typeof moves[OnlineGame][number];
+export interface TableActivity {
+  round: number;
+  self: boolean;
+  action: PublicMove | 'win' | 'push';
+  street?: typeof streets[number];
+  amount?: number;
+}
+export const ACTIVITY_LIMIT = 12;
+
+/** 只发送当前手的有限窗口。庄家端 self 为庄家，客座解码时反转，换庄不重解释旧行。 */
+export function activityPart(round: number, seq: number, rows: TableActivity[]): string {
+  const actions = rows.filter(r => r.round === round && r.action !== 'win' && r.action !== 'push')
+    .map(r => [r.self ? 'b' : 'p', r.action, r.amount ?? '', r.street ?? ''].join(':'));
+  return `trail=${[`${round}.${seq}`, ...actions].join(',')}`;
+}
+
+export function readActivity(game: OnlineGame, text?: string) {
+  if (!text || text.length > 600) return;
+  const [step, ...items] = text.split(',');
+  if (!/^[1-9]\d*\.\d+$/.test(step)) return;
+  const [round, seq] = step.split('.').map(Number);
+  if (!Number.isSafeInteger(round) || !Number.isSafeInteger(seq) || items.length !== Math.min(seq, ACTIVITY_LIMIT)) return;
+  const rows: TableActivity[] = [];
+  for (const item of items) {
+    const fields = item.split(':');
+    const [seat, name, raw, stage] = fields;
+    const action = moves[game].find(a => a === name);
+    if (fields.length !== 4 || (seat !== 'b' && seat !== 'p') || !action) return;
+    const row: TableActivity = { round, self: seat === 'p', action };
+    if (action === 'bet' || action === 'raise') {
+      if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw))) return;
+      row.amount = Number(raw);
+    } else if (raw) return;
+    if (game === 'holdem') {
+      row.street = streets.find(s => s === stage);
+      if (!row.street) return;
+    } else if (stage) return;
+    rows.push(row);
+  }
+  return { round, seq, rows };
+}
+
 /** 协议版本:1.1.0 起为 2(花札接入、settle 语义统一)。invite/start/ping/pong 携带 v=,
  *  老版本(v1)解析器对这三个动作不校验 kv,附加 v 安全无感;accept/decline 严禁带 kv(v1 会丢弃)。
  *  版本不符时的能力差异由世界层按 peerProto 决策(如 v1 对端不支持新游戏,邀约前拦截并提示)。 */

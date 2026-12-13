@@ -9,6 +9,7 @@
 import { shuffled, type Card } from './cards.ts';
 import {
   evaluateYaku,
+  hanafudaPayout,
   freshHanafudaDeck,
   hanafudaAiKoikoi,
   hanafudaAiPick,
@@ -393,9 +394,8 @@ export class RemoteHanafuda {
     st.done = true;
     st.winner = winner;
     const oppKoikoi = winner === 'bank' ? st.playerKoikoi : st.bankKoikoi;
-    let score = evaluateYaku(this.collectAll(winner), this.yakuOpts).total;
-    if (this.opts.sevenDouble !== false && score >= 7) score *= 2;
-    if (oppKoikoi) score *= 2;
+    const base = evaluateYaku(this.collectAll(winner), this.yakuOpts).total;
+    const score = hanafudaPayout(base, this.opts.sevenDouble !== false, oppKoikoi).total;
     st.score = score;
     this.keyLog.push(`${winner === 'bank' ? '庄' : '客'}收手 ${score} 文${oppKoikoi ? '(对方喊过こいこい,翻倍)' : ''}`);
     const delta = winner === 'player' ? score : -score;

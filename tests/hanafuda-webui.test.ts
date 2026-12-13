@@ -9,7 +9,7 @@ import { JSDOM } from 'jsdom';
 import { expect, it, vi } from 'vitest';
 import type { WebUiPanelContext } from 'cortico/web/shared/client-panel.ts';
 import { CASINO_DEFAULTS } from '../src/config.ts';
-import { freshHanafudaDeck } from '../src/hanafuda.ts';
+import { freshHanafudaDeck, hanafudaPayout } from '../src/hanafuda.ts';
 import { newHanafudaState, newTable } from '../src/table.ts';
 import { loadTable, saveTable } from '../src/table-store.ts';
 import client from '../src/webui/client.ts';
@@ -73,6 +73,9 @@ it('花札面板:中央役分以「你」为先(与席位牌一致);菊上杯在
     expect(buttons.length).toBe(1);
     expect(buttons[0]!.textContent).toContain('收手');
     expect(root.textContent).toContain('你的手牌已打完');
+    expect(root.querySelector('.hf-preview')?.textContent).toContain('现在收手 +1');
+    expect(root.querySelector('.hf-progress summary')?.textContent).toContain('粕 +1');
+    expect(root.querySelector('.hf-progress-list')?.textContent).toContain('对方已收 樱上幕');
   } finally {
     abort.abort();
     vi.unstubAllGlobals();
@@ -80,6 +83,13 @@ it('花札面板:中央役分以「你」为先(与席位牌一致);菊上杯在
     await world.stop();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it('收手预览和结算共用原始役分，七文与对手喊继续独立翻倍', () => {
+  expect(hanafudaPayout(6, true, true).total).toBe(12);
+  expect(hanafudaPayout(7, false, true).total).toBe(14);
+  expect(hanafudaPayout(7, true, false).total).toBe(14);
+  expect(hanafudaPayout(7, true, true).total).toBe(28);
 });
 
 it.each([
@@ -106,7 +116,7 @@ it.each([
     table.game = table.seatsOwner = 'hanafuda';
     table.hanafuda = Object.assign(newHanafudaState('player'), {
       round: 1, phase: 'playHand' as const, field: [deer, wisteria, goose, chaff],
-      playerHand: [played, card(6, 2)], aiHand: [card(5, 2)], deck: [hidden, moon],
+      playerHand: [played, deck.find(c => c.rank === 8 && c.suit === 2 && c.id !== chaff.id)!], aiHand: [card(5, 2)], deck: [hidden, moon],
     });
     saveTable(dir, table);
     await world.start(new FakeHost());
@@ -128,6 +138,12 @@ it.each([
 
     // 不直接调用 Play/Pick；两步都从玩家能点击的实际牌面开始。
     expect(pickedCards()).toEqual([]);
+    const sameMonth = root.querySelector<HTMLElement>('.seat:last-child .hcard.pickable[data-tip^="芒粕"]')!;
+    sameMonth.dispatchEvent(new dom.window.MouseEvent('mouseenter'));
+    expect(root.querySelectorAll('.hf-field .hf-match')).toHaveLength(2);
+    sameMonth.dispatchEvent(new dom.window.MouseEvent('mouseleave'));
+    expect(root.querySelector('.hf-field .hf-match')).toBeNull();
+    expect(calls.mock.calls.some(([method]) => method === 'action')).toBe(false);
     root.querySelector<HTMLElement>('.hanafuda > .seat:last-child .hcard.pickable[data-tip^="松粕"]')!.click();
     expect(calls).toHaveBeenLastCalledWith('action', [{ action: 'hanafudaPlay', index: 0 }]);
     await vi.waitFor(() => expect(labels(pickedCards())).toEqual([expect.stringContaining('芒上雁'), expect.stringContaining('芒粕')]));

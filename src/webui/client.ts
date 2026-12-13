@@ -9,8 +9,8 @@ import cardBackUrl from './assets/card-back.jpg';
 import { panelText, type PanelText } from './strings.ts';
 import { buildRules, buildYaku } from './rules.ts';
 import { HANAFUDA_SVG_DEFS, hanafudaCardSvg, hanafudaCardLabel } from './hanafuda-cards.ts';
-import { hanafudaCardKey } from '../hanafuda.ts';
-import { formatCard } from '../cards.ts';
+import { hanafudaCardKey, hanafudaCardName } from '../hanafuda.ts';
+import { bestPokerHand, formatCard, freshDeck } from '../cards.ts';
 import { itemDef, type ItemId } from '../item-blackjack.ts';
 
 import type { SeatView, HanafudaCollectView, PanelSnapshot as Snapshot } from '../panel-types.ts';
@@ -201,6 +201,8 @@ const ui = {
   rulesOpen: false,
   /** 花札役种表浮层(与规则浮层互斥)。 */
   yakuOpen: false,
+  progressOpen: false,
+  activityOpen: false,
   matchOpen: false,
   lobbyQuery: '',
   /** 空桌时主菜单停留在哪个视图;一进对局就重置回菜单(返回大厅先见模式选择)。 */
@@ -471,6 +473,21 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     }
     .hcard.hf-back { width: 30px; height: 50px; }
     .hf-field { min-height: 100px; }
+    .hf-field .hcard.hf-match { outline: 3px solid #ffd778; outline-offset: 2px; box-shadow: 0 0 12px #ffa73591; }
+    .he-best { display: grid; gap: 5px; }
+    .he-best .best-self, .he-best .best-peer { border-left: 4px solid #dfac43; padding-left: 8px; }
+    .he-best .best-peer { border-color: #66baf1; }
+    .cards > .best-self { outline: 3px solid #ffce64; outline-offset: 1px; }
+    .cards > .best-peer { box-shadow: 0 0 0 3px #72c7ff; }
+    .cards > .best-self.best-peer { box-shadow: 0 0 0 6px #72c7ff; }
+    .table-notes { margin: 9px 0; padding: 8px 12px; border: 1px solid #a88c524a; border-radius: 10px; font-size: 13px; line-height: 1.65; }
+    .table-notes summary { cursor: pointer; font-weight: 600; }
+    .table-activity ol { list-style: none; padding: 0; margin: 6px 0 0; max-height: 13em; overflow-y: auto; }
+    .table-activity li { padding: 3px 0; border-top: 1px solid #a88c522a; }
+    .hf-progress-list { display: grid; grid-template-columns: repeat(auto-fit,minmax(140px,1fr)); gap: 5px 12px; margin-top: 6px; }
+    .hf-progress-list span { border-bottom: 1px solid #a88c522a; }
+    .hf-progress-list strong, .hf-preview { color: #ffdf92; background: #203c34; border-radius: 6px; padding: 3px 9px; }
+    .hf-preview { text-align: center; margin: 8px 0; font-size: 13px; }
     .hf-field .hcard.hf-pick { outline: 2px dashed rgba(240,210,100,.7); }
     .hf-collect { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap;
       background: rgba(0,0,0,.24); border-radius: 10px; padding: 5px 10px; max-width: 480px; }
@@ -1440,6 +1457,25 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     playerSeat.append(playerFoot);
     felt.append(playerSeat);
 
+    // 只从已公开的九张牌中选牌。公共牌可同时属于双方的最佳组合。
+    if (he.winner && he.revealHole && !he.byFold && he.aiCards?.length === 2 && he.playerCards.length === 2 && he.community.length === 5) {
+      const deck = new Map(freshDeck().map(card => [formatCard(card), card] as const));
+      const visible = [...he.community, ...he.playerCards, ...he.aiCards].map(text => deck.get(text) ?? deck.get(text.slice(-1) + text.slice(0, -1)));
+      if (visible.every(card => card !== undefined) && new Set(visible).size === 9) {
+        const summary = el('div', 'table-notes he-best');
+        summary.append(el('strong', undefined, T.assist.best));
+        for (const [start, row, label, css] of [[5, playerCardsRow, T.me, 'best-self'], [7, aiCardsRow, oppLabel, 'best-peer']] as const) {
+          const pool = [...visible.slice(0, 5), ...visible.slice(start, start + 2)];
+          const { five, rank } = bestPokerHand(pool);
+          const nodes = [...Array.from(communityRow.children), ...Array.from(row.children)];
+          pool.forEach((card, i) => { if (five.includes(card)) nodes[i]?.classList.add(css); });
+          const made = T.pokerMade(rank.cat, rank.keys.map(n => ['J','Q','K','A'][n - 11] ?? String(n)));
+          summary.append(el('div', css, `${label} · ${made}　${five.map(formatCard).join(' ')}`));
+        }
+        wrap.append(summary);
+      }
+    }
+
     // ── 横幅与操作 ──
     const bannerBox = el('div');
     wrap.append(bannerBox);
@@ -1561,6 +1597,18 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
           ui.bet = maxTo;
           sync();
         }, { signal: ctx.signal });
+        // 底池只含已匹配投入。先补齐未跟部分，再按跟注后的底池计算加注增量。
+        const afterCall = he.pot + he.potUncalled + toCall;
+        const presets = el('div', 'btnrow he-presets');
+        for (const [label, fraction] of [[T.assist.half, 0.5], [T.assist.full, 1]] as const) {
+          const target = he.currentBet + Math.round(afterCall * fraction);
+          if (target < minTo || target > maxTo) continue;
+          const pick = el('button', undefined, `${label} · ${target}`);
+          pick.type = 'button';
+          pick.addEventListener('click', () => { ui.bet = target; sync(); });
+          presets.append(pick);
+        }
+        if (presets.childElementCount) wrap.append(presets);
         build.append(allin, wordLabel, input, stackBox, el('span', 'casino-idle', canFullRaise ? T.holdem.minRaiseIs(minTo) : T.holdem.allinOnlyHint(maxTo)));
         wrap.append(build);
         clear.addEventListener('click', () => {
@@ -1614,7 +1662,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
   // ── 抽鬼牌桌面 ──
   // ── 抽鬼牌桌面(终局态也在此:winner 非 null 即终局,牌面留在桌上) ──
   if (state.game === 'oldmaid') {
-    const omEnded = state.winner != null;
+    const omEnded = state.winner != null || !!state.spectateResult;
     const omTurnOwner = state.turnOwner ?? 'player';
     const omWinner = state.winner;
     const omPlayerCards = state.playerCards ?? [];
@@ -2048,7 +2096,22 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     const playerRow = el('div', 'cards');
     const playerCardsView = state.handCards ?? [];
     playerCardsView.forEach((card, i) => {
-      playerRow.append(hanaEl(card, hfPlayerCanPlay, () => void send(ctx, T, 'hanafudaPlay', { index: i })));
+      const handCard = hanaEl(card, hfPlayerCanPlay, () => void send(ctx, T, 'hanafudaPlay', { index: i }));
+      if (hfPlayerCanPlay) {
+        const matches = Array.from(fieldRow.children).filter((_, j) => state.fieldCards?.[j]?.r === card.r);
+        const highlight = (on: boolean) => matches.forEach(node => node.classList.toggle('hf-match', on));
+        handCard.tabIndex = 0;
+        handCard.setAttribute('role', 'button');
+        handCard.setAttribute('aria-label', hanafudaCardLabel(card.r, card.s));
+        handCard.addEventListener('mouseenter', () => highlight(true));
+        handCard.addEventListener('mouseleave', () => highlight(false));
+        handCard.addEventListener('focus', () => highlight(true));
+        handCard.addEventListener('blur', () => highlight(false));
+        handCard.addEventListener('keydown', e => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) handCard.click(); }
+        });
+      }
+      playerRow.append(handCard);
     });
     if (!hfEnded && (state.handCards ?? []).length === 0) playerRow.append(el('div', 'casino-idle', '—'));
     playerSeat.append(playerRow);
@@ -2057,6 +2120,51 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     playerSeat.append(playerHead);
     felt.append(playerSeat);
     wrap.append(felt);
+
+    if (!state.spectate && !hfEnded && state.playerCollect) {
+      const mine = state.playerCollect;
+      const progress = el('details', 'table-notes hf-progress');
+      progress.open = ui.progressOpen;
+      progress.addEventListener('toggle', () => { if (progress.isConnected) ui.progressOpen = progress.open; });
+      const hits = state.hanafudaHits ?? [];
+      progress.append(el('summary', undefined, [T.assist.progress, ...hits.map(h => `${h.name} +${h.points}`)].join(' · ')));
+      const list = el('div', 'hf-progress-list');
+      const counts = (name: string, n: number, goal: number) => {
+        if (n < goal) list.append(el('span', undefined, `${name}  ${n}/${goal}`));
+      };
+      const rain = mine.light.includes(hanafudaCardName(11, 0));
+      const lights = mine.light.length;
+      if (lights < 3 && !rain) counts('三光', lights, 3);
+      else if (lights < 4) counts(rain ? '雨四光' : '四光', lights, 4);
+      else counts('五光', lights, 5);
+      counts('种', mine.tane.length, 5);
+      counts('短册', mine.tan.length, 5);
+      counts('粕', mine.kasu.length, 10);
+      const owned = new Set(Object.values(mine).flat());
+      const taken = new Set(Object.values(state.aiCollect ?? {}).flat());
+      const group = (name: string, ...cards: [number, number][]) => {
+        const missing = cards.map(([r,s]) => hanafudaCardName(r,s)).filter(card => !owned.has(card));
+        if (!missing.length) return;
+        const blocked = missing.filter(card => taken.has(card));
+        const note = blocked.length ? `${T.assist.blocked} ${blocked.join('、')}` : `${T.assist.missing} ${missing.join('、')}`;
+        list.append(el('span', undefined, `${name}  ${cards.length - missing.length}/${cards.length} · ${note}`));
+      };
+      group('猪鹿蝶', [7,1], [10,1], [6,1]);
+      group('赤短', [1,3], [2,3], [3,3]);
+      group('青短', [6,3], [9,3], [10,3]);
+      group('花见酒', [3,0], [9,1]);
+      group('月见酒', [8,0], [9,1]);
+      progress.append(list);
+      wrap.append(progress);
+      const preview = state.stopPreview;
+      if (preview) {
+        const formula = [String(preview.base)];
+        if (preview.seven) formula.push(`×2 (${T.assist.seven})`);
+        if (preview.oppKoikoi) formula.push(`×2 (${T.assist.counter})`);
+        const note = formula.length > 1 ? ` · ${formula.join(' ')}` : '';
+        wrap.append(el('div', 'hf-preview', `${T.assist.stop} +${T.yakuPoints(preview.total)}${note}`));
+      }
+    }
 
     // ── 决策:こいこい / 收手 ──
     if (state.spectate) {
@@ -2141,6 +2249,23 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
   }
 
   // ── 21 点手历史 ──
+  if (state.spectate && state.activity?.length) {
+    const log = el('details', 'table-notes table-activity');
+    log.open = ui.activityOpen;
+    log.addEventListener('toggle', () => { if (log.isConnected) ui.activityOpen = log.open; });
+    const list = el('ol');
+    for (const entry of [...state.activity].reverse()) {
+      const who = entry.action === 'push' ? '' : `${entry.self ? T.online.selfSide : oppLabel} `;
+      const amount = entry.amount === undefined ? '' : ` ${entry.amount}`;
+      const move = `${who}${T.assist.move[entry.action]}${amount}`;
+      const line = entry.street ? T.holdem.roundLabel(entry.round, `${T.holdem.phaseName[entry.street]} · ${move}`)
+        : T.holdem.roundLabel(entry.round, move);
+      list.append(el('li', undefined, line));
+    }
+    log.append(el('summary', undefined, `${T.assist.log} · ${list.firstElementChild?.textContent}`), list);
+    wrap.append(log);
+  }
+
   if (!state.spectate && state.game === 'blackjack') {
     const history = el('div', 'history');
     const toggle = el('button', 'history-toggle', T.historyToggle(ui.historyOpen, (state.history ?? []).length));

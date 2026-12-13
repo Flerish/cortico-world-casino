@@ -1,6 +1,6 @@
 import { formatCard, handValue } from './cards.ts';
 import type { CasinoConfigSection } from './config.ts';
-import { hanafudaCardKey, hanafudaCardName, hanafudaVisibleReveal, isKikuKasutori, YAKU_PRESET_FUDAWIKI, YAKU_PRESET_NINTENDO } from './hanafuda.ts';
+import { evaluateYaku, hanafudaPayout, hanafudaCardKey, hanafudaCardName, hanafudaVisibleReveal, isKikuKasutori, YAKU_PRESET_FUDAWIKI, YAKU_PRESET_NINTENDO } from './hanafuda.ts';
 import { ibView } from './item-blackjack.ts';
 import type { MatchRecord } from './matches.ts';
 import type { PanelSnapshot } from './panel-types.ts';
@@ -167,6 +167,9 @@ export function buildPanelSnapshot(
   if (state.game === 'hanafuda' && state.hanafuda) {
     const h = state.hanafuda;
     const reveal = hanafudaVisibleReveal(h);
+    const c = h.playerCollect;
+    const yaku = evaluateYaku([...c.light, ...c.tane, ...c.tan, ...c.kasu],
+      cfg.hanafudaNintendo ? YAKU_PRESET_NINTENDO : YAKU_PRESET_FUDAWIKI);
     // 花札手牌对 AI 是公开的(它自己的),对主人的快照只发主人的手牌;收集区双方公开。
     // 菊上杯(9♥)归在种区收纳,却按粕计一张(双属性)——粕列补一条"兼粕",否则面板显示粕 9 张、
     // 役分却已按 10 张成立粕役,玩家会看不懂。
@@ -201,6 +204,9 @@ export function buildPanelSnapshot(
       hanafudaPickKeys: h.pickOwner ? h.pickCards.map(hanafudaCardKey) : [],
       hanafudaLastReveal: reveal ? { ...reveal, card: { r: reveal.card.rank, s: reveal.card.suit, id: reveal.card.id } } : undefined,
       newYaku: h.newYaku,
+      hanafudaHits: yaku.hits,
+      stopPreview: !h.matchOver && h.phase === 'decide' && h.turnOwner === 'player'
+        ? hanafudaPayout(yaku.total, cfg.hanafudaSevenDouble, h.aiKoikoi) : undefined,
       hanafudaHistory: h.history.slice(0, 10),
     };
   }
