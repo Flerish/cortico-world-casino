@@ -99,6 +99,33 @@ const zh = {
       <li>筹码低于最小注算破产,可领救济金重新来;筹码是游戏数字,不涉及真钱。</li>
     </ul>
   `,
+  rulesItemBlackjackHtml: `
+    <h4>玩法流程</h4>
+    <ul>
+      <li>开局双方各押底注，随机决定庄家；每人先拿 1 张明牌和 1 张暗牌。首局双方免费获得 1 件道具。</li>
+      <li>从第 2 局开始先购买道具(每人最多持有 3 件)，再同时密封提交「抽牌 / 停牌 / 放弃」。有人放弃时本局直接结束。</li>
+      <li>抽牌后双方同时密封提交最多 2 件道具；道具按庄家优先结算。随后庄家先选择加注或放弃，闲家可跟注或不跟。</li>
+      <li>若仍未结束，双方继续同时选择抽牌 / 停牌 / 放弃；双方都停牌后比点结算。每局底注递增 10，蜡烛可抵扣。</li>
+    </ul>
+    <h4>点数与胜负</h4>
+    <ul>
+      <li>A 记 1 点；2–10 按牌面计点；J / Q / K 记 10 点。超过 21 点即爆牌。</li>
+      <li>没有爆牌时点数高者赢；同点由闲家赢。双方同时爆牌时底池滚存到下一局。</li>
+      <li>筹码属于游戏记分，不涉及真钱。道具可以改变点数或影响下一步下注。</li>
+    </ul>
+    <h4>道具效果</h4>
+    <ul>
+      <li><b>迷雾:</b>盖住本次新抽的牌；本周期没抽牌时不会遮盖旧牌。</li>
+      <li><b>蜡烛:</b>下一局底注减少 10，可叠加。</li>
+      <li><b>刮刮乐 / 大乐透:</b>随机获得 0–50 / 0–100 筹码。</li>
+      <li><b>打火机 / 威士忌:</b>选自己一张牌，分别加 1 / 减 1 点；打火机不能改造 10 点及以上的牌，威士忌不能改造 J / Q / K。</li>
+      <li><b>放大镜:</b>查看对方一张暗牌，结果只对自己可见。</li>
+      <li><b>胶水:</b>本周期抽牌后，从两张重抽候选中选择一张替换刚抽的牌。</li>
+      <li><b>魔术帽:</b>选择双方各一张牌交换；交换后两张牌都会亮出，点数改造跟随牌移动。</li>
+      <li><b>黄金筹码:</b>本回合庄家必须加注至少 100；若你是闲家，可免除自己本次跟注。</li>
+    </ul>
+    <p>道具名称公开，使用选择密封提交。道具可在使用阶段点选后打出；点牌可指定目标位置。</p>
+  `,
   rulesOldmaidHtml: `
     <h4>怎么开局</h4>
     <p>点「开局」→ 整副 52 张里先随机藏起一张,谁也不给——它同点的同伴就是「鬼牌」→ 剩下 51 张轮流发完 → 双方先弃掉手里成对的牌 → 本地开局随机决定谁先抽。</p>
@@ -405,6 +432,21 @@ const zh = {
     result: (who: string, reason: string, pot: number) => `${who}赢下 ${pot}(${reason})`,
     carryResult: (pot: number) => `双爆滚存 ${pot}`,
     matchOver: '整场结束', playAgain: '再来一场', receipt: '道具回执',
+    phase: { shop: '购买道具', decide: '选择抽牌 / 停牌 / 放弃', item: '选择本周期要使用的道具', glue: '从两张候选牌中选一张', raise: '庄家选择加注或放弃', call: '决定是否跟注', over: '本局结束', matchOver: '整场结束' },
+    ownCardsHint: '点选你的牌', oppCardsHint: '点选对方目标牌',
+    faceUp: '明牌', faceDown: '暗牌',
+    shopTitle: '道具商店', shopSelected: (n: number, cost: number) => `已选 ${n} 件 · 共 ${cost} 筹码`,
+    shopBuy: '确认购买', shopBack: '清空选择', shopPass: '放弃购买', shopNoSelection: '请先选道具，或明确选择放弃购买。',
+    shopSlotsLeft: '可再买',
+    confirmBuy: (n: number, cost: number) => `确认购买 ${n} 件道具，共花费 ${cost} 筹码？`,
+    confirmPass: '确定本局不购买道具？提交后需等待对手完成选择。',
+    confirmDecision: (choice: string) => `确认提交「${choice}」？提交后本周期不能修改。`,
+    confirmUse: '确认使用选中的道具？提交后本周期不能修改。',
+    confirmCall: '确认跟注？', confirmFoldToRaise: '确认不跟注并结束本局？',
+    confirmRaise: (amount: number) => `确认加注 ${amount} 筹码？`,
+    confirmPassRaise: '确定放弃本次加注？提交后将继续本局或进入下一阶段。',
+    cancel: '再想想', confirm: '确认',
+    faceRule: '明牌双方可见；暗牌仅持有者可见，结算时揭开。',
   },
 };
 
@@ -503,6 +545,33 @@ const en: PanelText = {
       <li>A player blackjack pays 1.5×; a dealer blackjack wins the stake; both blackjack pushes.</li>
       <li>Below the minimum bet you are broke and may take relief; chips are game numbers, no real money involved.</li>
     </ul>
+  `,
+  rulesItemBlackjackHtml: `
+    <h4>How a round works</h4>
+    <ul>
+      <li>Both players post the base bet and a random draw picks the banker. Each player gets one face-up and one hidden card. In round 1, each player gets one free item.</li>
+      <li>From round 2, players shop first (up to 3 items held), then secretly submit draw, stand or fold at the same time. A fold ends the round immediately.</li>
+      <li>After drawing, both secretly submit up to 2 items. Items resolve with the banker first. Then the banker raises or passes, and the player may call or fold.</li>
+      <li>If the hand continues, both choose draw, stand or fold again. When both stand, compare totals. The base bet rises by 10 each round, reduced by Candle items.</li>
+    </ul>
+    <h4>Values and winning</h4>
+    <ul>
+      <li>Aces count 1; 2–10 count their rank; J / Q / K count 10. A total over 21 busts.</li>
+      <li>Without a bust, the higher total wins; ties go to the non-banker. If both bust, the pot carries to the next round.</li>
+      <li>Chips are in-game scores, not real money. Items can change card values or affect the next bet.</li>
+    </ul>
+    <h4>Items</h4>
+    <ul>
+      <li><b>Fog:</b>hide the card drawn this cycle; it does not cover an older card if you did not draw.</li>
+      <li><b>Candle:</b>reduce next round's base bet by 10; effects stack.</li>
+      <li><b>Scratch card / Lottery:</b>gain a random 0–50 / 0–100 chips.</li>
+      <li><b>Lighter / Whiskey:</b>select one of your cards to add / subtract 1 point. Lighter cannot modify 10 or higher; whiskey cannot modify J / Q / K.</li>
+      <li><b>Magnifier:</b>peek at one opponent hidden card; only you see the result.</li>
+      <li><b>Glue:</b>after drawing this cycle, choose one of two redraws to replace the card just drawn.</li>
+      <li><b>Magic hat:</b>swap one card from each player. Both cards are revealed, and modified values travel with the card.</li>
+      <li><b>Gold chip:</b>the banker must raise at least 100 this round; if you are the non-banker, you may waive your call.</li>
+    </ul>
+    <p>Item names are public, while item choices are submitted secretly. During the item phase, select items and tap cards to choose target positions.</p>
   `,
   rulesOldmaidHtml: `
     <h4>Starting a game</h4>
@@ -811,6 +880,22 @@ const en: PanelText = {
     result: (who, reason, pot) => `${who} wins ${pot} (${reason})`,
     carryResult: (pot) => `Double bust, carry ${pot}`,
     matchOver: 'Match over', playAgain: 'Play again', receipt: 'Item receipts',
+    phase: { shop: 'Shop for items', decide: 'Choose draw / stand / fold', item: 'Choose items to use this cycle', glue: 'Choose one of two cards', raise: 'Banker chooses raise or pass', call: 'Decide whether to call', over: 'Round complete', matchOver: 'Match over' },
+    ownCardsHint: 'Tap your card', oppCardsHint: 'Tap an opponent target',
+    faceUp: 'FACE UP', faceDown: 'FACE DOWN',
+    shopTitle: 'ITEM SHOP', shopSelected: (n, cost) => `${n} selected · ${cost} chips total`,
+    shopBuy: 'Confirm purchase', shopBack: 'Clear selection', shopPass: 'Pass this shop',
+    shopSlotsLeft: 'slots left',
+    shopNoSelection: 'Select items, or explicitly pass the shop.',
+    confirmBuy: (n, cost) => `Buy ${n} item(s) for ${cost} chips?`,
+    confirmPass: 'Pass this shop? You will wait for the opponent after submitting.',
+    confirmDecision: (choice) => `Submit “${choice}”? This choice cannot be changed this cycle.`,
+    confirmUse: 'Use the selected items? This choice cannot be changed this cycle.',
+    confirmCall: 'Confirm calling the raise?', confirmFoldToRaise: 'Fold to the raise and end this round?',
+    confirmRaise: (amount) => `Raise ${amount} chips?`,
+    confirmPassRaise: 'Pass this raise? The round will continue or move to the next phase.',
+    cancel: 'Go back', confirm: 'Confirm',
+    faceRule: 'Face-up cards are public. Face-down cards are owner-only until settlement.',
   },
 };
 

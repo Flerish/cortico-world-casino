@@ -78,6 +78,7 @@ const ui = {
   bet: 0,
   historyOpen: false,
   rulesOpen: false,
+  itembConfirm: null as { title: string; detail: string; phase: string | null; action: () => void } | null,
   /** 花札役种表浮层(与规则浮层互斥)。 */
   yakuOpen: false,
   progressOpen: false,
@@ -93,6 +94,8 @@ const ui = {
   /** 道具版点选位置:自己要改造/换出的牌索引、对方的牌索引(仅 item 阶段有效)。 */
   ibOwnIndex: 0,
   ibTargetIndex: 1,
+  ibShopPicked: new Set<string>(),
+  ibShopKey: '',
 };
 /** 最近一次渲染的快照,规则浮层开合时用它重渲染。 */
 let current: Snapshot | null = null;
@@ -124,6 +127,11 @@ function bjResultBanner(T: PanelText, state: Snapshot): HTMLElement | null {
 }
 
 const latestLocalVersion = new WeakMap<WebUiPanelContext, number>();
+const previousCardRects = new WeakMap<WebUiPanelContext, Map<string, DOMRect>>();
+const seenHanafudaCards = new Set<string>();
+const seenItembCards = new Set<string>();
+const seenOldmaidPairs = new Set<string>();
+const seenHanafudaReveals = new Set<string>();
 
 function render(ctx: WebUiPanelContext, state: Snapshot): void {
   // 本地广播与 RPC 回执可能乱序；联机观战使用独立的轮询，不参与本地版本比较。
@@ -138,6 +146,8 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
   /** 联机观战时对面是本机之外另一位玩家(其 AI 代打),席位标签用「对方」而不是「AI」。 */
   const oppLabel = state.spectate ? T.online.peerLabel : T.ai;
   const root = ctx.root;
+    const oldCardRects = previousCardRects.get(ctx) ?? new Map<string, DOMRect>();
+  const cardRects = new Map<string, DOMRect>();
   root.replaceChildren();
   escCleanup?.();
   escCleanup = null;
@@ -308,20 +318,76 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       background: #14120d; box-shadow: 0 2px 5px rgba(0,0,0,.45); }
     .hcard svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
     .hcard.mini { width: 33px; height: 55px; border-radius: 4px; }
+    .oldmaid-pair { display: inline-flex; gap: 2px; padding: 3px 5px; margin: 2px; border-radius: 8px; background: rgba(240,212,122,.14); }
+    .oldmaid-pair .pcard { width: 34px; height: 48px; }
     .hcard.mini.tilt { transform: rotate(7deg) translateY(-2px); }
     .ib-mini { width: 33px; height: 46px; display: flex; align-items: center; justify-content: center;
       font-size: 20px; border-radius: 4px; background: rgba(244,239,226,.12); color: #f4efe2; }
-    .ib-table { display: flex; flex-direction: column; gap: 14px; align-items: center; padding: 10px 0; }
-    .ib-head { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; color: #d8d2bf; font-size: 13px; }
+    .ib-table { position: relative; isolation: isolate; display: flex; flex-direction: column; gap: 12px; align-items: stretch; padding: 14px 12px 12px;
+      border: 1px solid rgba(236,207,139,.5); border-radius: 20px; overflow: hidden;
+      background: radial-gradient(ellipse at 50% 48%, rgba(38,139,83,.9) 0%, rgba(20,96,58,.96) 60%, rgba(10,61,38,.98) 100%);
+      box-shadow: inset 0 0 44px rgba(0,0,0,.3), 0 5px 16px rgba(0,0,0,.22); }
+    .ib-table::before { content: ''; position: absolute; z-index: -1; inset: 8px; border: 1px solid rgba(240,212,122,.2); border-radius: 14px; pointer-events: none; }
+    .ib-head { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; color: #d8d2bf; font-size: 12px; }
+    .ib-head > span { background: rgba(0,0,0,.24); border: 1px solid rgba(244,239,226,.18); border-radius: 999px; padding: 5px 11px; box-shadow: 0 2px 5px rgba(0,0,0,.12); }
     .ib-round, .ib-pot { color: #f0d47a; font-weight: 700; }
-    .ib-carry { color: #e88; }
-    .ib-cards { display: flex; gap: 28px; justify-content: center; flex-wrap: wrap; }
-    .ib-side { display: flex; flex-direction: column; align-items: center; gap: 6px; }
-    .ib-side-title { color: #cfc8b5; font-size: 12px; letter-spacing: .5px; }
-    .ib-card-row { display: flex; gap: 6px; }
-    .ib-card { width: 56px; height: 78px; border-radius: 5px; background: #f4efe2; color: #16221a;
+    .ib-carry { color: #f2aaa1; }
+    .ib-phase { align-self: center; max-width: 100%; text-align: center; color: #fff4ce; font-size: 12px; font-weight: 700;
+      background: rgba(0,0,0,.38); border: 1px solid rgba(240,212,122,.45); border-radius: 999px; padding: 7px 16px; box-shadow: 0 3px 9px rgba(0,0,0,.18); }
+    .ib-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; justify-content: center; width: 100%; position: relative; }
+    .ib-side { min-width: 0; position: relative; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 11px 8px 9px;
+      background: linear-gradient(145deg, rgba(5,35,23,.32), rgba(0,0,0,.12)); border: 1px solid rgba(244,239,226,.2); border-radius: 14px;
+      box-shadow: inset 0 1px rgba(255,255,255,.06), 0 4px 10px rgba(0,0,0,.12); }
+    .ib-side::before { content: ''; position: absolute; top: 0; left: 18%; right: 18%; height: 2px; border-radius: 0 0 4px 4px; background: linear-gradient(90deg, transparent, rgba(240,212,122,.65), transparent); }
+    .ib-side-title { color: #f0e8d4; font-size: 12px; font-weight: 800; letter-spacing: .5px; text-shadow: 0 1px 3px rgba(0,0,0,.5); }
+    .ib-card-row { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+    .ib-side-hint { color: #f0d47a; font-size: 10px; min-height: 14px; text-align: center; }
+    .ib-wallet { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; width: 100%; }
+    .ib-item-line { min-width: 0; padding: 8px 10px; border-radius: 9px; background: linear-gradient(135deg, rgba(1,26,18,.34), rgba(0,0,0,.18)); border: 1px solid rgba(244,239,226,.1); font-size: 11px; line-height: 1.5; box-shadow: inset 0 1px rgba(255,255,255,.04); }
+    .ib-wallet { padding-top: 2px; }
+    .ib-receipt { grid-column: 1 / -1; }
+    .ib-controls-panel { display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 12px; box-sizing: border-box;
+      border: 1px solid rgba(244,239,226,.2); border-radius: 14px; background: linear-gradient(145deg, rgba(2,30,20,.36), rgba(0,0,0,.24));
+      box-shadow: inset 0 1px rgba(255,255,255,.05), 0 4px 12px rgba(0,0,0,.1); }
+    .ib-controls-title { color: #f0d47a; font-size: 11px; font-weight: 800; letter-spacing: .3px; }
+    .ib-controls { display: flex; gap: 7px; flex-wrap: wrap; justify-content: center; }
+    .ib-controls button { flex: 1 1 100px; min-height: 38px; padding: 8px 10px; border-radius: 9px; border: 1px solid rgba(0,0,0,.25);
+      background: #efe9d8; color: #26200e; cursor: pointer; font-weight: 700; font-size: 12px; }
+    .ib-controls button.primary { background: #c8a44a; }
+    .ib-controls button.danger { background: #b34355; color: #fff; }
+    .ib-controls button:disabled { opacity: .45; cursor: default; }
+    .ib-confirm-overlay { position: absolute; inset: 0; z-index: 8; display: flex; align-items: center; justify-content: center;
+      padding: 16px; background: rgba(8,12,9,.78); border-radius: 12px; }
+    .ib-confirm-card { width: 100%; max-width: 390px; padding: 16px; border-radius: 12px; background: #f7f3e6; color: #2c2820;
+      box-shadow: 0 8px 28px rgba(0,0,0,.55); }
+    .ib-confirm-title { margin: 0 0 8px; color: #8a3030; font-size: 16px; }
+    .ib-confirm-detail { font-size: 13px; line-height: 1.55; }
+    .ib-confirm-actions { display: flex; gap: 8px; margin-top: 14px; }
+    .ib-confirm-actions button { flex: 1; min-height: 40px; border: 1px solid rgba(0,0,0,.25); border-radius: 9px;
+      background: #efe9d8; color: #26200e; cursor: pointer; font-weight: 700; }
+    .ib-confirm-actions button.primary { background: #c8a44a; }
+    .ib-shop-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; }
+    .ib-shop-card { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; min-height: 90px; text-align: left; }
+    .ib-shop-card.sel { background: #f5dfa0; }
+    .ib-shop-name { font-size: 13px; font-weight: 800; }
+    .ib-shop-price { font-size: 11px; color: #6b5317; }
+    .ib-shop-effect { font-size: 10px; line-height: 1.4; font-weight: 500; }
+    .ib-shop-summary { text-align: center; font-size: 12px; color: #fff4ce; font-weight: 700; }
+    .ib-shop-capacity { text-align: center; font-size: 11px; color: #ded7c7; }
+    .ib-face-rule { text-align: center; color: #d8d2bf; font-size: 10px; }
+    .ib-card-state { font-size: 8px; letter-spacing: .4px; color: #6c5b37; }
+    .ib-card.hidden .ib-card-state { color: #f4efe2; }
+    .ib-card.face-up { border: 2px solid #e0bf62; }
+    .ib-card.hidden { border: 2px solid #8bb5df; }
+    .ib-controls .sel { outline: 2px solid #f0d47a; background: rgba(240,212,122,.22); }
+    .ib-controls .ib-offer { flex: 1 1 125px; }
+    .ib-controls-hint { color: #ded7c7; font-size: 11px; line-height: 1.45; text-align: center; }
+    .ib-offer { font-variant-numeric: tabular-nums; }
+    .ib-wait { color: #ded7c7; font-size: 12px; }
+    .ib-card { width: 56px; height: 78px; position: relative; border-radius: 6px; background: linear-gradient(145deg, #fffdf4, #e8dec7); color: #16221a;
       display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
-      box-shadow: 0 3px 8px rgba(0,0,0,.45); font-size: 15px; font-weight: 700; }
+      box-shadow: 0 4px 9px rgba(0,0,0,.42), inset 0 0 0 1px rgba(255,255,255,.85); font-size: 15px; font-weight: 700; transition: transform .14s ease, box-shadow .14s ease; }
+    .ib-card.pickable:hover { transform: translateY(-3px); box-shadow: 0 7px 12px rgba(0,0,0,.42), inset 0 0 0 1px rgba(255,255,255,.85); }
     .ib-card.hidden { background: repeating-linear-gradient(45deg, #24405a, #24405a 6px, #1c3249 6px, #1c3249 12px);
       color: #f4efe2; border: 1px solid rgba(244,239,226,.35); }
     .ib-card-total { font-size: 11px; color: #a33; }
@@ -331,13 +397,20 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     .ib-items { display: flex; flex-direction: column; gap: 4px; align-items: center; color: #d8d2bf; font-size: 12px; }
     .ib-receipt { color: #f0d47a; background: rgba(0,0,0,.25); padding: 6px 12px; border-radius: 6px; }
     .ib-receipt-line { font-size: 11px; }
-    .ib-result { color: #f4efe2; font-size: 14px; font-weight: 700;
-      background: rgba(240,212,122,.12); border: 1px solid rgba(240,212,122,.4);
-      border-radius: 999px; padding: 5px 18px; }
-    .ib-controls { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
-    .ib-controls .sel { outline: 2px solid #f0d47a; background: rgba(240,212,122,.22); }
-    .ib-offer { font-variant-numeric: tabular-nums; }
-    .ib-wait { color: #9c9582; font-size: 12px; }
+    @media (max-width: 420px) {
+      .ib-table { padding: 10px 7px 8px; border-radius: 15px; }
+      .ib-table::before { inset: 5px; border-radius: 11px; }
+      .ib-cards { gap: 7px; }
+      .ib-side { padding: 8px 3px; }
+      .ib-card { width: 46px; height: 66px; font-size: 13px; }
+      .ib-table { gap: 9px; }
+      .ib-controls-panel { padding: 8px; }
+      .ib-shop-grid { grid-template-columns: 1fr; }
+      .ib-shop-card { min-height: 0; }
+    }
+    .ib-result { color: #fff2c6; font-size: 14px; font-weight: 800;
+      background: linear-gradient(135deg, rgba(240,212,122,.2), rgba(0,0,0,.22)); border: 1px solid rgba(240,212,122,.5);
+      border-radius: 12px; padding: 9px 14px; text-align: center; box-shadow: 0 4px 12px rgba(0,0,0,.18); }
 
     .hcard.pickable { cursor: pointer; transition: transform .12s ease, box-shadow .12s ease; }
     .hcard.pickable:hover { transform: translateY(-6px); box-shadow: 0 6px 12px rgba(0,0,0,.55);
@@ -409,12 +482,23 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     .netwrap { opacity: .7; }
     .info-pill { display: inline-block; background: rgba(0,0,0,.32); border: 1px solid rgba(244,239,226,.25);
       border-radius: 999px; padding: 1px 10px; font-size: 11px; margin: 0 3px 2px; }
-    /* 牌的进场动画:发牌滑入,翻牌绕 Y 轴亮面;系统开了"减少动态效果"则不播。 */
-    @keyframes dealIn { from { opacity: 0; transform: translateY(-16px) scale(.92); } to { opacity: 1; transform: none; } }
-    .pcard.deal-in { animation: dealIn .3s ease-out both; }
-    @keyframes flipIn { from { opacity: 0; transform: perspective(420px) rotateY(95deg); } to { opacity: 1; transform: perspective(420px) rotateY(0); } }
-    .pcard.flip-in { animation: flipIn .38s ease-out both; }
-    @media (prefers-reduced-motion: reduce) { .pcard.deal-in, .pcard.flip-in { animation: none; } }
+    /* 牌桌动效:新牌入桌、翻牌、交换位置与配对反馈。 */
+    @keyframes dealIn { from { opacity: 0; transform: translate3d(0,-22px,0) scale(.84) rotate(-4deg); } to { opacity: 1; transform: none; } }
+    .pcard.deal-in { animation: dealIn .34s cubic-bezier(.2,.75,.25,1) both; }
+    @keyframes flipIn { from { opacity: .55; transform: perspective(420px) rotateY(92deg) scale(.94); } to { opacity: 1; transform: perspective(420px) rotateY(0) scale(1); } }
+    .pcard.flip-in { animation: flipIn .46s cubic-bezier(.2,.75,.25,1) both; backface-visibility: hidden; }
+    @keyframes cardTravel { from { opacity: .65; transform: translate3d(var(--card-dx),var(--card-dy),0) rotate(var(--card-rot)) scale(.96); } to { opacity: 1; transform: translate3d(0,0,0) rotate(0) scale(1); } }
+    .pcard.card-travel { animation: cardTravel .3s cubic-bezier(.2,.75,.25,1) both; }
+    @keyframes pairMatch { 0%,100% { transform: scale(1); box-shadow: 0 2px 5px rgba(0,0,0,.45); } 45% { transform: translateY(-8px) scale(1.08); box-shadow: 0 0 0 3px rgba(240,212,122,.72), 0 8px 20px rgba(240,190,70,.42); } }
+    .pcard.pair-match, .hcard.pair-match, .ib-card.pair-match { animation: pairMatch .55s ease-in-out both; }
+    @keyframes cardPair { 0% { opacity: 0; transform: translateY(10px) scale(.82); } 60% { transform: translateY(-3px) scale(1.04); } 100% { opacity: 1; transform: none; } }
+    .pair-pop { animation: cardPair .36s ease-out both; }
+    .ib-card.deal-in { animation: dealIn .34s cubic-bezier(.2,.75,.25,1) both; }
+    .ib-card.flip-in { animation: flipIn .46s cubic-bezier(.2,.75,.25,1) both; backface-visibility: hidden; }
+    .hcard.deal-in { animation: dealIn .34s cubic-bezier(.2,.75,.25,1) both; }
+    .hcard.flip-in { animation: flipIn .46s cubic-bezier(.2,.75,.25,1) both; backface-visibility: hidden; }
+    .ib-card.card-travel { animation: cardTravel .3s cubic-bezier(.2,.75,.25,1) both; }
+    @media (prefers-reduced-motion: reduce) { .pcard.deal-in, .pcard.flip-in, .pcard.card-travel, .pcard.pair-match, .hcard.deal-in, .hcard.flip-in, .hcard.card-travel, .hcard.pair-match, .ib-card.deal-in, .ib-card.flip-in, .ib-card.card-travel, .ib-card.pair-match, .pair-pop { animation: none !important; } }
     .history { margin-top: 12px; }
     .history-toggle { background: none; border: none; cursor: pointer; font-size: 13px; opacity: .75; padding: 2px 0; }
     .history-line { display: flex; gap: 8px; font-size: 12px; padding: 3px 0; flex-wrap: wrap; align-items: center; }
@@ -1043,9 +1127,15 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       if (bj.dealerCards.length === 0) dealerCards.append(cardEl('', true));
     }
     for (const [i, text] of bj.dealerCards.entries()) {
-      dealerCards.append(cardEl(text, false, { key: `bj-r${bj.round}-d${i}-${text}`, kind: holeJustRevealed ? 'flip' : 'deal' }));
+      const key = `bj-r${bj.round}-d${i}-${text}`;
+      const dealt = cardEl(text, false, { key, kind: holeJustRevealed ? 'flip' : 'deal' });
+      dealt.dataset.motionKey = key;
+      dealerCards.append(dealt);
     }
-    for (let i = 0; i < bj.holeCount; i++) dealerCards.append(cardEl('', true, { key: `bj-r${bj.round}-dh${i}`, kind: 'deal' }));
+    for (let i = 0; i < bj.holeCount; i++) {
+      const key = `bj-r${bj.round}-dh${i}`;
+      dealerCards.append(cardEl('', true, { key, kind: 'deal' }));
+    }
     dealerSeat.append(dealerCards);
     if (bj.holeRevealed && bj.dealerTotal !== null) {
       dealerSeat.append(el('div', 'total-pill', `${T.roleDealer} ${bj.dealerTotal}`));
@@ -1077,7 +1167,10 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     if (bj.hands.length === 0) playerCards.append(cardEl('', true));
     for (const [h, hand] of bj.hands.entries()) {
       for (const [i, text] of hand.cards.entries()) {
-        playerCards.append(cardEl(text, false, { key: `bj-r${bj.round}-p${h}-${i}-${text}`, kind: 'deal' }));
+        const key = `bj-r${bj.round}-p${h}-${i}-${text}`;
+        const dealt = cardEl(text, false, { key, kind: 'deal' });
+        dealt.dataset.motionKey = key;
+        playerCards.append(dealt);
       }
     }
     playerSeat.append(playerCards);
@@ -1276,7 +1369,13 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     aiSeat.append(aiHead);
     const aiCardsRow = el('div', 'cards');
     if (he.revealHole && he.aiCards && he.aiCards.length) {
-      he.aiCards.forEach((text, i) => aiCardsRow.append(cardEl(text, false, { key: `he-r${he.round}-ai${i}-${text}`, kind: 'flip' })));
+      he.aiCards.forEach((text, i) => {
+        const key = `he-r${he.round}-ai${i}-${text}`;
+        const shown = cardEl(text, false, { key, kind: 'move' });
+        shown.dataset.motionKey = key;
+        if (!oldCardRects.has(`he-r${he.round}-ai-h${i}`)) shown.classList.add('flip-in');
+        aiCardsRow.append(shown);
+      });
     } else {
       const n = Math.max(he.aiHoleCount, he.round > 0 ? 2 : 0);
       for (let i = 0; i < n; i++) aiCardsRow.append(cardEl('', true, { key: `he-r${he.round}-ai-h${i}`, kind: 'deal' }));
@@ -1308,7 +1407,11 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     if (he.round > 0) potInner.append(el('div', undefined, T.holdem.roundLabel(he.round, phaseName)));
     const communityRow = el('div', 'cards');
     if (he.community.length) {
-      he.community.forEach((text, i) => communityRow.append(cardEl(text, false, { key: `he-c${he.round}-${i}-${text}`, kind: 'flip' })));
+      he.community.forEach((text, i) => {
+        const shown = cardEl(text, false, { key: `he-c${he.round}-${i}-${text}`, kind: 'move' });
+        if (!oldCardRects.has(`he-c${he.round}-${i}-${text}`)) shown.classList.add('flip-in');
+        communityRow.append(shown);
+      });
     } else {
       for (let i = 0; i < 5; i++) communityRow.append(cardEl('', true));
     }
@@ -1324,7 +1427,13 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     playerSeat.append(playerHead);
     const playerCardsRow = el('div', 'cards');
     if (he.playerCards.length) {
-      he.playerCards.forEach((text, i) => playerCardsRow.append(cardEl(text, false, { key: `he-r${he.round}-p${i}-${text}`, kind: 'deal' })));
+      he.playerCards.forEach((text, i) => {
+        const key = `he-r${he.round}-p${i}-${text}`;
+        const dealt = cardEl(text, false, { key, kind: 'move' });
+        dealt.dataset.motionKey = key;
+        if (!oldCardRects.has(key)) dealt.classList.add('deal-in');
+        playerCardsRow.append(dealt);
+      });
     } else {
       playerCardsRow.append(cardEl('', true));
     }
@@ -1551,6 +1660,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     const omTurnOwner = state.turnOwner ?? 'player';
     const omWinner = state.winner;
     const omPlayerCards = state.playerCards ?? [];
+    const omRoundKey = state.round ?? state.version ?? 0;
     const omPlayerHandCount = state.playerHandCount ?? 0;
     const omAiHandCount = state.aiHandCount ?? 0;
     const omDiscardPairs = state.discardPairs ?? 0;
@@ -1573,7 +1683,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     const aiCards = el('div', 'cards');
     const canPick = !state.spectate && !omEnded && omTurnOwner === 'player';
     for (let i = 0; i < omAiHandCount; i++) {
-      const back = cardEl('', true, { key: `om-g${omPlays}-ai${i}`, kind: 'deal' });
+      const back = cardEl('', true, { key: `om-g${omPlays}-ai${i}`, kind: 'move' });
       if (canPick) {
         back.classList.add('pickable');
         const idx = i;
@@ -1593,7 +1703,17 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     potInner.append(el('div', 'pot-num', String(omDiscardPairs)));
     const last3 = omLastDiscards ?? [];
     for (const pair of last3) {
-      potInner.append(el('div', undefined, pair.join(' ')));
+      const pairKey = `om-g${omPlays}-pair-${pair.join('-')}`;
+      const isNewPair = !seenOldmaidPairs.has(pairKey);
+      seenOldmaidPairs.add(pairKey);
+      const paired = el('div', isNewPair ? 'oldmaid-pair pair-pop' : 'oldmaid-pair');
+      for (const text of pair) {
+        const motionKey = `${pairKey}-${text}`;
+        const matchedCard = cardEl(text, false, { key: motionKey, kind: 'move' });
+        if (isNewPair) matchedCard.classList.add('pair-match');
+        paired.append(matchedCard);
+      }
+      potInner.append(paired);
     }
     pot.append(potInner);
     felt.append(pot);
@@ -1604,7 +1724,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     playerHead.append(el('span', undefined, T.me));
     playerSeat.append(playerHead);
     const playerCards = el('div', 'cards');
-    for (const text of omPlayerCards) playerCards.append(cardEl(text, false, { key: `om-g${omPlays}-p${text}`, kind: 'deal' }));
+      for (const [i, text] of omPlayerCards.entries()) playerCards.append(cardEl(text, false, { key: `om-g${omPlays}-p${omRoundKey}-${i}-${text}`, kind: 'move' }));
     playerSeat.append(playerCards);
     const handLabel = T.oldmaid.ownerHand(omPlayerHandCount);
     playerSeat.append(el('div', 'total-pill', state.spectate ? handLabel : `${handLabel} · ${T.oldmaid.score(omScore.ai, omScore.player)}`));
@@ -1673,6 +1793,23 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
   if (state.game === 'itemb') {
     const ibTable = el('div', 'ib-table');
     const wf = state.waitingFor ?? null;
+    const shopKey = `${state.round ?? 0}:${(state.offers ?? []).map((offer) => offer.item).join(',')}`;
+    if (wf === 'shop' && ui.ibShopKey !== shopKey) { ui.ibShopKey = shopKey; ui.ibShopPicked.clear(); }
+    if (wf !== 'shop') { ui.ibShopKey = ''; ui.ibShopPicked.clear(); }
+    const currentConfirmPhase = state.phase === 'over' || state.phase === 'matchOver' ? state.phase : wf;
+    if (ui.itembConfirm && ui.itembConfirm.phase !== currentConfirmPhase) ui.itembConfirm = null;
+    const phaseKey = state.phase === 'over' || state.phase === 'matchOver' ? state.phase : wf;
+    const phaseLabel = phaseKey ? T.itemb.phase[phaseKey] : T.itemb.waiting;
+    const askConfirm = (title: string, detail: string, action: () => void): void => {
+      ui.itembConfirm = { title, detail, phase: phaseKey, action };
+      if (current) render(ctx, current);
+    };
+    const rulesLink = el('button', 'rules-btn ib-rules-link', T.rulesBtn);
+    rulesLink.type = 'button';
+    rulesLink.addEventListener('click', () => {
+      ui.rulesOpen = true;
+      if (current) render(ctx, current);
+    }, { signal: ctx.signal });
     // 非道具阶段重置点选位置(保留当前局默认 0 / 1)。
     if (wf !== 'item') { ui.ibOwnIndex = 0; ui.ibTargetIndex = 1; }
     const bankerText = state.banker === 'ai' ? T.itemb.bankerAi : T.itemb.bankerMe;
@@ -1684,7 +1821,8 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       el('span', 'ib-pot', T.itemb.pot(state.pot ?? 0)),
     );
     if ((state.carryOver ?? 0) > 0) head.append(el('span', 'ib-carry', T.itemb.carry(state.carryOver ?? 0)));
-    ibTable.append(head);
+    head.append(rulesLink);
+    ibTable.append(head, el('div', 'ib-phase', phaseLabel));
 
     const cardRow = el('div', 'ib-cards');
     // 道具阶段可点选位置:自己一张(改造/换出)与对方一张(换入/窥看),点选即更新选中索引。
@@ -1695,7 +1833,17 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       const row = el('div', 'ib-card-row');
       const selIndex = isMine ? ui.ibOwnIndex : ui.ibTargetIndex;
       for (const [i, c] of (cards ?? []).entries()) {
-        const ce = el('div', c.text === T.itemb.hidden ? 'ib-card hidden' : 'ib-card');
+        const hidden = c.text === T.itemb.hidden;
+        const cardIdentity = hidden ? `hidden-${i}` : c.text;
+        const motionKey = `ib-r${state.round ?? 0}-${isMine ? 'p' : 'a'}-${cardIdentity}`;
+        const ce = el('div', `ib-card ${hidden ? 'hidden' : 'face-up'}`);
+        ce.dataset.motionKey = motionKey;
+        const wasHidden = oldCardRects.has(`ib-r${state.round ?? 0}-${isMine ? 'p' : 'a'}-hidden-${i}`);
+        const wasPresent = oldCardRects.has(motionKey);
+        if (!wasPresent && !seenItembCards.has(motionKey)) ce.classList.add('deal-in');
+        if (wasHidden && !hidden) ce.classList.add('flip-in');
+        seenItembCards.add(motionKey);
+        ce.append(el('span', 'ib-card-state', hidden ? T.itemb.faceDown : T.itemb.faceUp));
         ce.append(el('span', 'ib-card-face', c.text));
         if (c.total !== null) ce.append(el('span', 'ib-card-total', String(c.total)));
         if (ibPickable && i === selIndex) ce.classList.add('sel');
@@ -1707,6 +1855,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
         row.append(ce);
       }
       b.append(row);
+      if (ibPickable) b.append(el('div', 'ib-side-hint', isMine ? T.itemb.ownCardsHint : T.itemb.oppCardsHint));
       if (isMine && cards?.length) {
         const total = cards.reduce((a, c) => a + (c.total ?? 0), 0);
         b.append(el('div', 'ib-total', String(total)));
@@ -1715,15 +1864,16 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     };
     cardRow.append(sideBlock(T.itemb.oppCards, state.ibAiCards, false));
     cardRow.append(sideBlock(T.itemb.myCards, state.ibPlayerCards, true));
-    ibTable.append(cardRow);
+      ibTable.append(cardRow);
+    ibTable.append(el('div', 'ib-face-rule', T.itemb.faceRule));
 
     // 道具陈列:规则是双方道具全程公开(只有用不用保密),两边都看得到对方的道具。显示道具名而非内部 id。
     const ibItemName = (id: string): string => itemDef(id as ItemId).name;
-    const itemRow = el('div', 'ib-items');
+    const itemRow = el('div', 'ib-items ib-wallet');
     itemRow.append(el('div', 'ib-item-line', `${T.itemb.items}:${(state.myItems ?? []).length ? state.myItems!.map(ibItemName).join('、') : T.itemb.noItems}`));
     itemRow.append(el('div', 'ib-item-line', T.itemb.oppItems(state.oppItemCount ?? 0, (state.oppItems ?? []).map(ibItemName).join('、'))));
     if ((state.privateReceipts ?? []).length) {
-      const receipt = el('div', 'ib-receipt');
+      const receipt = el('div', 'ib-item-line ib-receipt');
       receipt.append(el('div', 'ib-side-title', T.itemb.receipt));
       for (const line of state.privateReceipts!) receipt.append(el('div', 'ib-receipt-line', line));
       itemRow.append(receipt);
@@ -1741,59 +1891,84 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     }
 
     // 玩家操作区:按 waitingFor 显示对应控件
+    const controlsPanel = el('div', 'ib-controls-panel');
+    controlsPanel.append(el('div', 'ib-controls-title', phaseLabel));
     const controls = el('div', 'ib-controls');
     const act = (action: string, extra: Record<string, unknown> = {}) => void send(ctx, T, action, extra);
     if (wf === 'shop') {
       const choices = state.offers ?? [];
-      const picked = new Set<string>();
+      const shopTitle = el('div', 'ib-controls-title', T.itemb.shopTitle);
+      controlsPanel.replaceChildren(shopTitle);
+      const shopHint = el('div', 'ib-controls-hint', T.itemb.shopNoSelection);
+      controlsPanel.append(shopHint);
+      const currentItems = (state.myItems ?? []).length;
+      controlsPanel.append(el('div', 'ib-shop-capacity', `${currentItems}/3 ${T.itemb.items} · ${Math.max(0, 3 - currentItems)} ${T.itemb.shopSlotsLeft}`));
+      const shopCards = el('div', 'ib-shop-grid');
+      let totalCost = 0;
       for (const o of choices) {
-        const btn = el('button', 'ib-offer', `${ibItemName(o.item)}(${o.price})`);
+        const def = itemDef(o.item as ItemId);
+        const selected = ui.ibShopPicked.has(o.item);
+        const btn = el('button', `ib-shop-card ${selected ? 'sel' : ''}`, '');
         btn.type = 'button';
+        btn.setAttribute('aria-pressed', String(selected));
+        btn.append(el('span', 'ib-shop-name', def.name), el('span', 'ib-shop-price', `${o.price} ${T.chips}`), el('span', 'ib-shop-effect', def.effect));
         btn.addEventListener('click', () => {
-          if (picked.has(o.item)) { picked.delete(o.item); btn.classList.remove('sel'); }
-          else { picked.add(o.item); btn.classList.add('sel'); }
+          if (ui.ibShopPicked.has(o.item)) ui.ibShopPicked.delete(o.item);
+          else if (ui.ibShopPicked.size < 3 && (state.myItems ?? []).length + ui.ibShopPicked.size < 3) ui.ibShopPicked.add(o.item);
+          if (current) render(ctx, current);
         }, { signal: ctx.signal });
-        controls.append(btn);
+        shopCards.append(btn);
       }
-      const buy = el('button', 'primary', T.itemb.buy);
+      totalCost = choices.filter((o) => ui.ibShopPicked.has(o.item)).reduce((sum, o) => sum + o.price, 0);
+      controlsPanel.append(shopCards, el('div', 'ib-shop-summary', T.itemb.shopSelected(ui.ibShopPicked.size, totalCost)));
+      const shopActions = el('div', 'ib-controls');
+      const buy = el('button', 'primary', T.itemb.shopBuy);
       buy.type = 'button';
-      buy.addEventListener('click', () => act('ib-shop', { ids: [...picked] }), { signal: ctx.signal });
-      const skip = el('button', undefined, T.itemb.skip);
+      buy.disabled = ui.ibShopPicked.size === 0 || totalCost > (state.playerChips ?? 0);
+      buy.addEventListener('click', () => askConfirm(T.itemb.shopBuy, T.itemb.confirmBuy(ui.ibShopPicked.size, totalCost), () => act('ib-shop', { ids: [...ui.ibShopPicked] })), { signal: ctx.signal });
+      const back = el('button', undefined, T.itemb.shopBack);
+      back.type = 'button';
+      back.addEventListener('click', () => { ui.ibShopPicked.clear(); ui.ibShopKey = ''; if (current) render(ctx, current); }, { signal: ctx.signal });
+      const skip = el('button', 'danger', T.itemb.shopPass);
       skip.type = 'button';
-      skip.addEventListener('click', () => act('ib-shop', { ids: [] }), { signal: ctx.signal });
-      controls.append(buy, skip);
+      skip.addEventListener('click', () => askConfirm(T.itemb.shopPass, T.itemb.confirmPass, () => act('ib-shop', { ids: [] })), { signal: ctx.signal });
+      shopActions.append(buy, back, skip);
+      controlsPanel.append(shopActions);
     } else if (wf === 'decide') {
       for (const [choice, label] of [['draw', T.itemb.draw], ['stand', T.itemb.stand], ['fold', T.itemb.fold]] as const) {
         const btn = el('button', choice === 'fold' ? 'danger' : 'primary', label);
         btn.type = 'button';
-        btn.addEventListener('click', () => act('ib-decide', { choice }), { signal: ctx.signal });
+        btn.addEventListener('click', () => askConfirm(label, T.itemb.confirmDecision(label), () => act('ib-decide', { choice })), { signal: ctx.signal });
         controls.append(btn);
       }
     } else if (wf === 'item') {
       const myItems = state.myItems ?? [];
       const chosen = new Set<number>();
+      const use = el('button', 'primary', T.itemb.useItems);
+      use.type = 'button';
+      use.disabled = true;
       for (const [i, item] of myItems.entries()) {
         const btn = el('button', 'ib-offer', ibItemName(item));
         btn.type = 'button';
         btn.addEventListener('click', () => {
           if (chosen.has(i)) { chosen.delete(i); btn.classList.remove('sel'); }
           else if (chosen.size < 2) { chosen.add(i); btn.classList.add('sel'); }
+          use.disabled = chosen.size === 0;
         }, { signal: ctx.signal });
         controls.append(btn);
       }
       // 点选位置决定索引:改造用自己的牌;换牌/窥看用对方的牌(点选高亮见牌区)。
-      controls.append(el('span', 'casino-idle', T.itemb.pickHint(ui.ibOwnIndex + 1, ui.ibTargetIndex + 1)));
-      const use = el('button', 'primary', T.itemb.useItems);
-      use.type = 'button';
-      use.addEventListener('click', () => act('ib-use', {
-        uses: [...chosen].map((i) => {
+      controlsPanel.append(el('div', 'ib-controls-hint', T.itemb.pickHint(ui.ibOwnIndex + 1, ui.ibTargetIndex + 1)));
+      use.addEventListener('click', () => {
+        const selectedUses = [...chosen].map((i) => {
           const id = myItems[i]!;
           if (id === 'lighter' || id === 'whiskey') return { item: id, cardIndex: ui.ibOwnIndex };
           if (id === 'hat') return { item: id, ownIndex: ui.ibOwnIndex, targetIndex: ui.ibTargetIndex };
           if (id === 'magnifier') return { item: id, targetIndex: ui.ibTargetIndex };
           return { item: id };
-        }),
-      }), { signal: ctx.signal });
+        });
+        askConfirm(T.itemb.useItems, T.itemb.confirmUse, () => act('ib-use', { uses: selectedUses }));
+      }, { signal: ctx.signal });
       controls.append(use);
       // 满手时提供弃牌:弃选中的那件(未选则弃第一件)。
       if (myItems.length >= 3) {
@@ -1821,22 +1996,22 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
           : amount;
         const raise = el('button', 'primary', `${T.itemb.raise}(${actual})`);
         raise.type = 'button';
-        raise.addEventListener('click', () => act('ib-raise', { amount }), { signal: ctx.signal });
+        raise.addEventListener('click', () => askConfirm(T.itemb.raise, T.itemb.confirmRaise(actual), () => act('ib-raise', { amount })), { signal: ctx.signal });
         controls.append(raise);
       }
       if (!forced) {
         const pass = el('button', undefined, T.itemb.pass);
         pass.type = 'button';
-        pass.addEventListener('click', () => act('ib-raise', {}), { signal: ctx.signal });
+        pass.addEventListener('click', () => askConfirm(T.itemb.pass, T.itemb.confirmPassRaise, () => act('ib-raise', {})), { signal: ctx.signal });
         controls.append(pass);
       }
     } else if (wf === 'call') {
       const call = el('button', 'primary', T.itemb.call);
       call.type = 'button';
-      call.addEventListener('click', () => act('ib-call', { call: true }), { signal: ctx.signal });
+      call.addEventListener('click', () => askConfirm(T.itemb.call, T.itemb.confirmCall, () => act('ib-call', { call: true })), { signal: ctx.signal });
       const noCall = el('button', undefined, T.itemb.noCall);
       noCall.type = 'button';
-      noCall.addEventListener('click', () => act('ib-call', { call: false }), { signal: ctx.signal });
+      noCall.addEventListener('click', () => askConfirm(T.itemb.noCall, T.itemb.confirmFoldToRaise, () => act('ib-call', { call: false })), { signal: ctx.signal });
       controls.append(call, noCall);
     } else if (state.phase === 'over') {
       const next = el('button', 'primary', T.itemb.nextRound);
@@ -1851,8 +2026,45 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     } else {
       controls.append(el('span', 'ib-wait', T.itemb.waiting));
     }
-    ibTable.append(controls);
+    controlsPanel.append(controls);
+    ibTable.append(controlsPanel);
     wrap.append(ibTable);
+
+    if (ui.itembConfirm) {
+      const pending = ui.itembConfirm;
+      const overlay = el('div', 'ib-confirm-overlay');
+      const card = el('section', 'ib-confirm-card');
+      card.setAttribute('role', 'dialog');
+      card.setAttribute('aria-modal', 'true');
+      card.setAttribute('aria-label', pending.title);
+      card.append(el('h3', 'ib-confirm-title', pending.title), el('div', 'ib-confirm-detail', pending.detail));
+      const actions = el('div', 'ib-confirm-actions');
+      const cancel = el('button', undefined, T.itemb.cancel);
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => {
+        ui.itembConfirm = null;
+        if (current) render(ctx, current);
+      }, { signal: ctx.signal });
+      const confirm = el('button', 'primary', T.itemb.confirm);
+      confirm.type = 'button';
+      confirm.addEventListener('click', () => {
+        ui.itembConfirm = null;
+        pending.action();
+      }, { signal: ctx.signal });
+      actions.append(cancel, confirm);
+      card.append(actions);
+      overlay.append(card);
+      wrap.append(overlay);
+      const closeConfirm = (): void => {
+        ui.itembConfirm = null;
+        if (current) render(ctx, current);
+      };
+      overlay.tabIndex = -1;
+      overlay.addEventListener('click', (event) => { if (event.target === overlay) closeConfirm(); }, { signal: ctx.signal });
+      overlay.addEventListener('keydown', (event) => { if ((event as KeyboardEvent).key === 'Escape') closeConfirm(); }, { signal: ctx.signal });
+      bindEsc(closeConfirm);
+      overlay.focus();
+    }
   }
 
   // ── 花札桌面 ──
@@ -1873,8 +2085,11 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     /** 一张花札牌面(SVG)。canPlay = 玩家可点(出手牌或选场牌);悬停显示牌名与类别。 */
     function hanaEl(card: { r: number; s: number; id: number }, canPlay: boolean, onPlay?: () => void): HTMLElement {
       const d = el('div', 'hcard' + (canPlay ? ' pickable' : ''));
+      const motionKey = `hf-${state.round ?? 0}-${card.id}`;
+      d.dataset.motionKey = motionKey;
       d.setAttribute('data-tip', hanafudaCardLabel(card.r, card.s));
       d.innerHTML = hanafudaCardSvg(card.r, card.s, card.id);
+      if (!seenHanafudaCards.has(motionKey)) { d.classList.add('deal-in'); seenHanafudaCards.add(motionKey); }
       if (canPlay && onPlay) d.addEventListener('click', onPlay, { signal: ctx.signal });
       return d;
     }
@@ -1902,7 +2117,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     aiSeat.append(aiHead);
     const aiBacks = el('div', 'cards');
     for (let i = 0; i < (state.aiHandCount ?? 0); i++) {
-      const back = cardEl('', true);
+      const back = cardEl('', true, { key: `hf-${state.round ?? 0}-ai-back-${i}`, kind: 'move' });
       back.classList.add('hf-back');
       aiBacks.append(back);
     }
@@ -1941,7 +2156,13 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       const shown = el('div', 'pot-inner');
       shown.append(el('div', undefined, T.hanafuda.revealLabel(reveal.round, reveal.side === 'ai' ? oppLabel : T.me)));
       const row = el('div', 'cards');
-      row.append(hanaEl(reveal.card, false), el('span', undefined, hanafudaCardLabel(reveal.card.r, reveal.card.s)));
+      const revealKey = `hf-reveal-${reveal.round}-${reveal.side}-${reveal.card.id}`;
+      const revealCard = hanaEl(reveal.card, false);
+      if (!seenHanafudaReveals.has(revealKey)) {
+        revealCard.classList.add('flip-in', 'pair-match');
+        seenHanafudaReveals.add(revealKey);
+      }
+      row.append(revealCard, el('span', undefined, hanafudaCardLabel(reveal.card.r, reveal.card.s)));
       shown.append(row);
       felt.append(shown);
     }
@@ -1952,6 +2173,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       const index = state.hanafudaPickKeys?.indexOf(key) ?? fieldIndex;
       const pickable = hfPickOwner === 'player' && index >= 0;
       const node = hanaEl(card, pickable && !state.spectate, () => void send(ctx, T, 'hanafudaPick', { index, ...(state.hanafudaPickKeys ? { cardKey: key } : {}) }));
+      node.dataset.motionKey = `hf-${state.round ?? 0}-${card.id}`;
       if (pickable) node.classList.add('hf-pick');
       fieldRow.append(node);
     }
@@ -1982,6 +2204,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     const playerCardsView = state.handCards ?? [];
     playerCardsView.forEach((card, i) => {
       const handCard = hanaEl(card, hfPlayerCanPlay, () => void send(ctx, T, 'hanafudaPlay', { index: i }));
+      handCard.dataset.motionKey = `hf-${state.round ?? 0}-${card.id}`;
       if (hfPlayerCanPlay) {
         const matches = Array.from(fieldRow.children).filter((_, j) => state.fieldCards?.[j]?.r === card.r);
         const highlight = (on: boolean) => matches.forEach(node => node.classList.toggle('hf-match', on));
@@ -2227,6 +2450,25 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
 
   // ── 错误条 ──
   wrap.append(el('div', 'casino-error'));
+  root.querySelectorAll<HTMLElement>('[data-motion-key]').forEach((card) => {
+    const key = card.dataset.motionKey;
+    const before = key ? oldCardRects.get(key) : undefined;
+    if (key) {
+      const after = card.getBoundingClientRect();
+      if (!card.classList.contains('deal-in') && !card.classList.contains('flip-in') && before && before.width > 0 && before.height > 0) {
+        const dx = before.left - after.left;
+        const dy = before.top - after.top;
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+          card.style.setProperty('--card-dx', `${dx}px`);
+          card.style.setProperty('--card-dy', `${dy}px`);
+          card.style.setProperty('--card-rot', `${Math.max(-7, Math.min(7, dx / 18))}deg`);
+          card.classList.add('card-travel');
+        }
+      }
+      cardRects.set(key, after);
+    }
+  });
+  previousCardRects.set(ctx, cardRects);
 }
 
 /** 规则说明浮层:右上角按钮展开;内容随桌面当前游戏切换,空桌时所有游戏的规则都给(按浏览器语言)。 */

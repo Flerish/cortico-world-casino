@@ -10,6 +10,8 @@ import { JSDOM } from 'jsdom';
 import type { WebUiPanelContext } from 'cortico/web/shared/client-panel.ts';
 import { CASINO_DEFAULTS } from '../src/config.ts';
 import { ibNewState, type ItemBlackjackState } from '../src/item-blackjack.ts';
+import { panelText } from '../src/webui/strings.ts';
+import { buildRules } from '../src/webui/rules.ts';
 import { newTable } from '../src/table.ts';
 import { loadTable, saveTable } from '../src/table-store.ts';
 import client from '../src/webui/client.ts';
@@ -45,6 +47,55 @@ async function mountPanel(): Promise<{ root: HTMLElement; dom: import('jsdom').J
   (root as unknown as { calls: typeof calls }).calls = calls;
   return { root, dom, abort, world };
 }
+
+it('道具版规则入口只显示专属玩法与十件道具说明', () => {
+  const dom = new JSDOM('<main></main>');
+  const abort = new dom.window.AbortController();
+  vi.stubGlobal('document', dom.window.document);
+  try {
+    const rules = buildRules({ signal: abort.signal } as unknown as WebUiPanelContext, panelText('zh'), 'itemb', () => {});
+    const text = rules.textContent ?? '';
+    expect(text).toContain('玩法流程');
+    expect(text).toContain('迷雾');
+    expect(text).toContain('黄金筹码');
+    expect(text).not.toContain('怎么抽牌');
+    expect(text).not.toContain('单挑行动顺序');
+  } finally {
+    abort.abort();
+    vi.unstubAllGlobals();
+    dom.window.close();
+  }
+});
+
+it('道具版桌面清楚标识阶段、分区手牌与规则入口', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'casino-itemb-webui-'));
+  try {
+    const table = newTable(CASINO_DEFAULTS.startChips);
+    table.game = table.seatsOwner = 'itemb';
+    const ib = table.itemBlackjack = ibNewState(CASINO_DEFAULTS.startChips, zeroRng);
+    ib.phase = 'decide';
+    saveTable(dir, table);
+    const { root, dom, abort, world } = await mountPanel();
+    try {
+      expect(root.querySelector('.ib-phase')?.textContent).toContain('选择抽牌');
+      expect(root.querySelector('.ib-table')).not.toBeNull();
+      expect(root.querySelectorAll('.ib-side')).toHaveLength(2);
+      expect(root.querySelector('.ib-wallet')).not.toBeNull();
+      expect(root.querySelector('.ib-controls-panel')).not.toBeNull();
+      expect([...root.querySelectorAll('.ib-head button')].some((button) => button.textContent === '规则说明')).toBe(true);
+      root.querySelector<HTMLButtonElement>('.ib-head button')!.click();
+      expect(root.querySelector('.rules-overlay')?.textContent).toContain('道具效果');
+      expect(root.querySelector('.rules-overlay')?.textContent).not.toContain('怎么抽牌');
+    } finally {
+      abort.abort();
+      vi.unstubAllGlobals();
+      dom.window.close();
+      await world.stop();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 it('道具版结算横幅：AI 赢时写「AI 赢下」，不把赢家写成我', async () => {
   dir = mkdtempSync(join(tmpdir(), 'casino-itemb-webui-'));
@@ -104,6 +155,76 @@ it('胶水二选一：按钮列出两张候选牌面，点第几张就提交 ind
   }
 });
 
+it('道具版明暗牌标签和商店选择、清空、确认/取消闭环正确', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'casino-itemb-webui-'));
+  try {
+    const table = newTable(CASINO_DEFAULTS.startChips);
+    table.game = table.seatsOwner = 'itemb';
+    const ib = table.itemBlackjack = ibNewState(CASINO_DEFAULTS.startChips, zeroRng);
+    ib.phase = 'shop';
+    ib.offers = [{ item: 'fog', price: 20 }, { item: 'lighter', price: 40 }];
+    ib.shopDone = { ai: false, player: false };
+    saveTable(dir, table);
+    const { root, dom, abort, world } = await mountPanel();
+    try {
+      const rpc = (root as unknown as { calls: ReturnType<typeof vi.fn> }).calls;
+      const cards = [...root.querySelectorAll<HTMLElement>('.ib-card')];
+      expect(cards.map((c) => c.querySelector('.ib-card-state')?.textContent)).toEqual(['明牌', '暗牌', '明牌', '明牌']);
+      expect(root.querySelector('.ib-shop-capacity')?.textContent).toContain('可再买');
+      const offer = [...root.querySelectorAll<HTMLButtonElement>('.ib-shop-card')][0]!;
+      offer.click();
+      expect(root.querySelector('.ib-shop-summary')?.textContent).toContain('已选 1 件 · 共 20 筹码');
+      [...root.querySelectorAll<HTMLButtonElement>('.ib-controls button')].find((b) => b.textContent === '清空选择')!.click();
+      expect(root.querySelector('.ib-shop-summary')?.textContent).toContain('已选 0 件');
+      [...root.querySelectorAll<HTMLButtonElement>('.ib-shop-card')][0]!.click();
+      const buy = [...root.querySelectorAll<HTMLButtonElement>('.ib-controls button')].find((b) => b.textContent === '确认购买')!;
+      buy.click();
+      expect(root.querySelector('[role="dialog"]')?.textContent).toContain('确认购买 1 件道具，共花费 20 筹码？');
+      expect(rpc).not.toHaveBeenCalledWith('action', expect.anything());
+      root.querySelector<HTMLButtonElement>('.ib-confirm-actions button')!.click();
+      expect(root.querySelector('[role="dialog"]')).toBeNull();
+      expect(rpc).not.toHaveBeenCalledWith('action', [{ action: 'ib-shop', ids: ['fog'] }]);
+      buy.click();
+      root.querySelector<HTMLButtonElement>('.ib-confirm-actions button.primary')!.click();
+      expect(rpc).toHaveBeenLastCalledWith('action', [{ action: 'ib-shop', ids: ['fog'] }]);
+    } finally {
+      abort.abort();
+      vi.unstubAllGlobals();
+      dom.window.close();
+      await world.stop();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('道具版不可逆决策确认可由 Escape 取消且不发送动作', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'casino-itemb-webui-'));
+  try {
+    const table = newTable(CASINO_DEFAULTS.startChips);
+    table.game = table.seatsOwner = 'itemb';
+    const ib = table.itemBlackjack = ibNewState(CASINO_DEFAULTS.startChips, zeroRng);
+    ib.phase = 'decide';
+    saveTable(dir, table);
+    const { root, dom, abort, world } = await mountPanel();
+    try {
+      const rpc = (root as unknown as { calls: ReturnType<typeof vi.fn> }).calls;
+      [...root.querySelectorAll<HTMLButtonElement>('.ib-controls button')].find((b) => b.textContent === '放弃')!.click();
+      expect(root.querySelector('[role="dialog"]')).not.toBeNull();
+      root.querySelector<HTMLElement>('.ib-confirm-overlay')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(root.querySelector('[role="dialog"]')).toBeNull();
+      expect(rpc).not.toHaveBeenCalledWith('action', [{ action: 'ib-decide', choice: 'fold' }]);
+    } finally {
+      abort.abort();
+      vi.unstubAllGlobals();
+      dom.window.close();
+      await world.stop();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('道具阶段点牌定索引：改牌/换牌/看牌都用点选位置，弃道具弃选中的那件', async () => {
   dir = mkdtempSync(join(tmpdir(), 'casino-itemb-webui-'));
   try {
@@ -140,13 +261,17 @@ it('道具阶段点牌定索引：改牌/换牌/看牌都用点选位置，弃�
       itemButtons[1]!.click();
       const use = [...root.querySelectorAll<HTMLButtonElement>('.ib-controls button')].find((b) => b.textContent!.includes('使用'))!;
       use.click();
-      expect(rpc).toHaveBeenLastCalledWith('action', [{
-        action: 'ib-use',
-        uses: [
-          { item: 'lighter', cardIndex: 1 },
-          { item: 'hat', ownIndex: 1, targetIndex: 0 },
-        ],
-      }]);
+      root.querySelector<HTMLButtonElement>('.ib-confirm-actions button.primary')!.click();
+      await vi.waitFor(() => {
+        expect(rpc).toHaveBeenLastCalledWith('action', [{
+          action: 'ib-use',
+          uses: [
+            { item: 'lighter', cardIndex: 1 },
+            { item: 'hat', ownIndex: 1, targetIndex: 0 },
+          ],
+        }]);
+        expect(root.querySelector('.ib-confirm-overlay')).toBeNull();
+      });
     } finally {
       abort.abort();
       vi.unstubAllGlobals();

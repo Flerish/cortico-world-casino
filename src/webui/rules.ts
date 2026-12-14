@@ -18,9 +18,11 @@ export function buildRules(ctx: WebUiPanelContext, T: PanelText, game: 'blackjac
       ? T.rulesHoldemHtml
       : game === 'hanafuda'
         ? T.rulesHanafudaHtml
-        : game === 'blackjack'
-      ? T.rulesBlackjackHtml
-      : `${T.rulesBlackjackHtml}\n${T.rulesOldmaidHtml}\n${T.rulesHoldemHtml}\n${T.rulesHanafudaHtml}`;
+        : game === 'itemb'
+          ? T.rulesItemBlackjackHtml
+          : game === 'blackjack'
+            ? T.rulesBlackjackHtml
+          : `${T.rulesBlackjackHtml}\n${T.rulesOldmaidHtml}\n${T.rulesHoldemHtml}\n${T.rulesHanafudaHtml}\n${T.rulesItemBlackjackHtml}`;
   card.append(tpl.content.cloneNode(true));
   const close = el('button', 'rules-close', T.rulesCloseBtn);
   close.type = 'button';

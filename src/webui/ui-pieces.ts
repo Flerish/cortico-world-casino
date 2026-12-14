@@ -19,14 +19,15 @@ function imgEl(url: string): HTMLImageElement {
   return img;
 }
 
-export function cardEl(text: string, hidden = false, anim?: { key: string; kind: 'deal' | 'flip' }): HTMLElement {
+export function cardEl(text: string, hidden = false, anim?: { key: string; kind: 'deal' | 'flip' | 'move' }): HTMLElement {
   const card = el('div', 'pcard');
+  if (anim) card.dataset.motionKey = anim.key;
   if (hidden) {
-    if (anim && !seenCards.has(anim.key)) { card.classList.add(anim.kind === 'flip' ? 'flip-in' : 'deal-in'); seenCards.add(anim.key); }
+    if (anim && !seenCards.has(anim.key) && anim.kind !== 'move') { card.classList.add(anim.kind === 'flip' ? 'flip-in' : 'deal-in'); seenCards.add(anim.key); }
     card.append(imgEl(cardBackUrl));
     return card;
   }
-  if (anim && !seenCards.has(anim.key)) { card.classList.add(anim.kind === 'flip' ? 'flip-in' : 'deal-in'); seenCards.add(anim.key); }
+  if (anim && !seenCards.has(anim.key) && anim.kind !== 'move') { card.classList.add(anim.kind === 'flip' ? 'flip-in' : 'deal-in'); seenCards.add(anim.key); }
   card.append(imgEl(cardFaceUrl));
   const suit = text.slice(0, 1);
   const rank = text.slice(1);
