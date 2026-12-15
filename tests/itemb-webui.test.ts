@@ -14,6 +14,7 @@ import { panelText } from '../src/webui/strings.ts';
 import { buildRules } from '../src/webui/rules.ts';
 import { newTable } from '../src/table.ts';
 import { loadTable, saveTable } from '../src/table-store.ts';
+import { loadMatches } from '../src/matches.ts';
 import client from '../src/webui/client.ts';
 import { CasinoWorld } from '../src/world.ts';
 import { FakeHost } from './helpers/fake-host.ts';
@@ -329,3 +330,231 @@ it('道具阶段点牌定索引：改牌/换牌/看牌都用点选位置，弃�
   }
 });
 
+
+it('己方手牌含软 A 时显示引擎合计，不逐张硬加', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'casino-itemb-webui-'));
+  try {
+    const table = newTable(CASINO_DEFAULTS.startChips);
+    table.game = table.seatsOwner = 'itemb';
+    const ib = table.itemBlackjack = ibNewState(CASINO_DEFAULTS.startChips, zeroRng);
+    ib.phase = 'decide';
+    ib.player.cards = [{ rank: 1, suit: 0 }, { rank: 6, suit: 1, hidden: true }];
+    ib.ai.cards = [{ rank: 10, suit: 0 }, { rank: 2, suit: 0, hidden: true }];
+    saveTable(dir, table);
+    const { root, dom, abort, world } = await mountPanel();
+    try {
+      expect(root.querySelector('.ib-side:nth-child(2) .ib-total')?.textContent).toBe('17');
+    } finally {
+      abort.abort();
+      vi.unstubAllGlobals();
+      dom.window.close();
+      await world.stop();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('先选道具再点目标牌，已选道具与预览不会因重渲染丢失', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'casino-itemb-webui-'));
+  try {
+    const table = newTable(CASINO_DEFAULTS.startChips);
+    table.game = table.seatsOwner = 'itemb';
+    const ib = table.itemBlackjack = ibNewState(CASINO_DEFAULTS.startChips, zeroRng);
+    ib.phase = 'item';
+    ib.player.cards = [{ rank: 5, suit: 0 }, { rank: 8, suit: 1 }];
+    ib.ai.cards = [{ rank: 9, suit: 0 }, { rank: 2, suit: 1, hidden: true }];
+    ib.player.items = ['lighter'];
+    ib.ai.items = [];
+    saveTable(dir, table);
+    const { root, dom, abort, world } = await mountPanel();
+    try {
+      const offers = () => [...root.querySelectorAll<HTMLButtonElement>('.ib-controls .ib-offer')];
+      const myCards = () => [...root.querySelectorAll<HTMLElement>('.ib-side:nth-child(2) .ib-card')];
+      offers()[0]!.click();
+      expect(root.querySelector('.ib-preview')?.textContent).toContain('5 → 6');
+      // 点自己的第二张牌(8)触发整页重渲染,选中仍保留并更新预览。
+      myCards()[1]!.click();
+      expect(offers()[0]!.classList.contains('sel')).toBe(true);
+      const use = [...root.querySelectorAll<HTMLButtonElement>('.ib-controls button')].find((b) => b.textContent!.includes('使用'))!;
+      expect(use.disabled).toBe(false);
+      expect(root.querySelector('.ib-preview')?.textContent).toContain('8 → 9');
+    } finally {
+      abort.abort();
+      vi.unstubAllGlobals();
+      dom.window.close();
+      await world.stop();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('改造预览沿用引擎边界：打火机对 10 无效，威士忌对 K 无效、对 10 有效', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'casino-itemb-webui-'));
+  try {
+    const table = newTable(CASINO_DEFAULTS.startChips);
+    table.game = table.seatsOwner = 'itemb';
+    const ib = table.itemBlackjack = ibNewState(CASINO_DEFAULTS.startChips, zeroRng);
+    ib.phase = 'item';
+    ib.player.items = ['lighter', 'whiskey'];
+    ib.ai.items = [];
+    ib.player.cards = [{ rank: 10, suit: 0 }, { rank: 13, suit: 3 }];
+    ib.ai.cards = [{ rank: 9, suit: 0 }, { rank: 2, suit: 1, hidden: true }];
+    saveTable(dir, table);
+    const { root, dom, abort, world } = await mountPanel();
+    try {
+      const offers = () => [...root.querySelectorAll<HTMLButtonElement>('.ib-controls .ib-offer')];
+      const myCards = () => [...root.querySelectorAll<HTMLElement>('.ib-side:nth-child(2) .ib-card')];
+      const preview = () => root.querySelector<HTMLDivElement>('.ib-preview')!;
+      offers()[0]!.click(); // 打火机
+      myCards()[0]!.click(); // 10
+      expect(preview().classList.contains('warning')).toBe(true);
+      expect(preview().textContent).toContain('不能改造');
+      myCards()[1]!.click(); // K
+      expect(preview().classList.contains('warning')).toBe(true);
+      offers()[0]!.click(); // 取消打火机
+      offers()[1]!.click(); // 威士忌
+      myCards()[1]!.click(); // K 仍无效
+      expect(preview().classList.contains('warning')).toBe(true);
+      myCards()[0]!.click(); // 10 可减成 9
+      expect(preview().classList.contains('warning')).toBe(false);
+      expect(preview().textContent).toContain('10 → 9');
+    } finally {
+      abort.abort();
+      vi.unstubAllGlobals();
+      dom.window.close();
+      await world.stop();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('上一局结算横幅不会串到新一局', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'casino-itemb-webui-'));
+  try {
+    const table = newTable(CASINO_DEFAULTS.startChips);
+    table.game = table.seatsOwner = 'itemb';
+    const ib = table.itemBlackjack = ibNewState(CASINO_DEFAULTS.startChips, zeroRng);
+    ib.round = 2;
+    ib.phase = 'item';
+    ib.player.items = [];
+    ib.ai.items = [];
+    ib.lastResult = { at: '2026-12-15T00:00:00.000Z', round: 1, banker: 'ai', winner: 'ai', reason: '点数更高', pot: 20, aiTotal: 21, playerTotal: 19, aiCards: ['♠A'], playerCards: ['♥2'], itemLog: [] };
+    saveTable(dir, table);
+    const { root, dom, abort, world } = await mountPanel();
+    try {
+      expect(root.querySelector('.ib-result')).toBeNull();
+    } finally {
+      abort.abort();
+      vi.unstubAllGlobals();
+      dom.window.close();
+      await world.stop();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('满手 3 件道具时商店提供弃牌入口，弃后可以继续购买', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'casino-itemb-webui-'));
+  try {
+    const table = newTable(CASINO_DEFAULTS.startChips);
+    table.game = table.seatsOwner = 'itemb';
+    const ib = table.itemBlackjack = ibNewState(CASINO_DEFAULTS.startChips, zeroRng);
+    ib.phase = 'shop';
+    ib.shopDone = { ai: false, player: false };
+    ib.offers = [{ item: 'fog', price: 20 }, { item: 'candle', price: 20 }];
+    ib.player.items = ['lighter', 'hat', 'scratch'];
+    ib.ai.items = [];
+    saveTable(dir, table);
+    const { root, dom, abort, world } = await mountPanel();
+    try {
+      const rpc = (root as unknown as { calls: ReturnType<typeof vi.fn> }).calls;
+      expect(root.querySelector('.ib-shop-discard')?.textContent).toContain('道具已满 3 件');
+      const discardButtons = [...root.querySelectorAll<HTMLButtonElement>('.ib-shop-discard button')];
+      expect(discardButtons.map((b) => b.textContent)).toEqual(['弃掉 打火机', '弃掉 魔术帽', '弃掉 刮刮乐']);
+      discardButtons[1]!.click();
+      expect(root.querySelector('[role="dialog"]')?.textContent).toContain('确认弃掉「魔术帽」？');
+      root.querySelector<HTMLButtonElement>('.ib-confirm-actions button.primary')!.click();
+      await vi.waitFor(() => expect(itembState().player.items).toEqual(['lighter', 'scratch']));
+      expect(rpc.mock.calls.some(([method, args]) => method === 'action' && args?.[0]?.action === 'ib-discard' && args?.[0]?.index === 1)).toBe(true);
+      await vi.waitFor(() => expect(root.querySelector('.ib-shop-discard')).toBeNull());
+      root.querySelector<HTMLButtonElement>('.ib-shop-card')!.click();
+      expect(root.querySelector('.ib-shop-summary')?.textContent).toContain('已选 1 件 · 共 20 筹码');
+    } finally {
+      abort.abort();
+      vi.unstubAllGlobals();
+      dom.window.close();
+      await world.stop();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('整场结束点「再来一场」发送 againItemb、归档旧场次并重开', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'casino-itemb-webui-'));
+  try {
+    const table = newTable(CASINO_DEFAULTS.startChips);
+    table.game = table.seatsOwner = 'itemb';
+    const ib = table.itemBlackjack = ibNewState(CASINO_DEFAULTS.startChips, zeroRng);
+    ib.round = 3;
+    ib.phase = 'matchOver';
+    ib.ai.chips = 0;
+    ib.player.chips = 120;
+    ib.revealed = true;
+    ib.lastResult = { at: '2026-12-15T00:00:00.000Z', round: 3, banker: 'ai', winner: 'player', reason: '对方爆牌', pot: 60, aiTotal: 22, playerTotal: 18, aiCards: [], playerCards: [], itemLog: [] };
+    saveTable(dir, table);
+    const { root, dom, abort, world } = await mountPanel();
+    try {
+      const rpc = (root as unknown as { calls: ReturnType<typeof vi.fn> }).calls;
+      const again = [...root.querySelectorAll<HTMLButtonElement>('.ib-controls button')].find((b) => b.textContent === '再来一场')!;
+      expect(again).toBeDefined();
+      again.click();
+      await vi.waitFor(() => expect(itembState().round).toBe(1));
+      expect(itembState().phase).toBe('decide');
+      expect(rpc.mock.calls.some(([method, args]) => method === 'action' && args?.[0]?.action === 'againItemb')).toBe(true);
+      expect(loadMatches(dir)).toHaveLength(1);
+      expect(loadMatches(dir)[0]!.rounds).toBe(3);
+    } finally {
+      abort.abort();
+      vi.unstubAllGlobals();
+      dom.window.close();
+      await world.stop();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('整场结束后离开大厅会归档当前场次', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'casino-itemb-webui-'));
+  try {
+    const table = newTable(CASINO_DEFAULTS.startChips);
+    table.game = table.seatsOwner = 'itemb';
+    const ib = table.itemBlackjack = ibNewState(CASINO_DEFAULTS.startChips, zeroRng);
+    ib.round = 2;
+    ib.phase = 'matchOver';
+    ib.ai.chips = 0;
+    ib.player.chips = 90;
+    ib.lastResult = { at: '2026-12-15T00:00:00.000Z', round: 2, banker: 'player', winner: 'ai', reason: '对方不跟注', pot: 40, aiTotal: 18, playerTotal: 16, aiCards: [], playerCards: [], itemLog: [] };
+    saveTable(dir, table);
+    const { root, dom, abort, world } = await mountPanel();
+    try {
+      const rpc = (root as unknown as { calls: ReturnType<typeof vi.fn> }).calls;
+      const snap = await rpc('action', [{ action: 'leave' }]) as { game: string | null };
+      expect(snap.game).toBeNull();
+      expect(loadMatches(dir)).toHaveLength(1);
+      expect(loadMatches(dir)[0]!.rounds).toBe(2);
+    } finally {
+      abort.abort();
+      vi.unstubAllGlobals();
+      dom.window.close();
+      await world.stop();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

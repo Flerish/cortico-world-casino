@@ -171,6 +171,9 @@ export interface PanelSnapshot {
   playerChips?: number;
   ibAiCards?: Array<{ text: string; total: number | null }>;
   ibPlayerCards?: Array<{ text: string; total: number | null }>;
+  /** 己方手牌合计(含软 A 规则,由引擎代算,不按单张点数硬加)。 */
+  ibMyTotal?: number | null;
+  ibMySoft?: boolean;
   myItems?: string[];
   oppItemCount?: number;
   /** 对方手上的道具(规则:道具全程公开陈列,只有用不用保密)。 */

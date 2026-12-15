@@ -94,6 +94,9 @@ const ui = {
   /** 道具版点选位置:自己要改造/换出的牌索引、对方的牌索引(仅 item 阶段有效)。 */
   ibOwnIndex: 0,
   ibTargetIndex: 1,
+  /** 道具阶段已选中的道具索引(按当前局面键去重;点牌/确认框重渲染时不丢选择)。 */
+  ibItemPicked: new Set<number>(),
+  ibItemKey: '',
   ibShopPicked: new Set<string>(),
   ibShopKey: '',
 };
@@ -374,6 +377,8 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     .ib-shop-effect { font-size: 10px; line-height: 1.4; font-weight: 500; }
     .ib-shop-summary { text-align: center; font-size: 12px; color: #fff4ce; font-weight: 700; }
     .ib-shop-capacity { text-align: center; font-size: 11px; color: #ded7c7; }
+    .ib-shop-discard { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; align-items: center; }
+    .ib-shop-discard button { flex: 1 1 auto; }
     .ib-face-rule { text-align: center; color: #d8d2bf; font-size: 10px; }
     .ib-card-state { font-size: 8px; letter-spacing: .4px; color: #6c5b37; }
     .ib-card.hidden .ib-card-state { color: #f4efe2; }
@@ -1826,7 +1831,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       if (current) render(ctx, current);
     }, { signal: ctx.signal });
     // 非道具阶段重置点选位置(保留当前局默认 0 / 1)。
-    if (wf !== 'item') { ui.ibOwnIndex = 0; ui.ibTargetIndex = 1; }
+    if (wf !== 'item') { ui.ibOwnIndex = 0; ui.ibTargetIndex = 1; ui.ibItemPicked.clear(); ui.ibItemKey = ''; }
     const bankerText = state.banker === 'ai' ? T.itemb.bankerAi : T.itemb.bankerMe;
     const head = el('div', 'ib-head');
     head.append(
@@ -1883,9 +1888,9 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       }
       b.append(row);
       if (ibPickable) b.append(el('div', 'ib-side-hint', isMine ? T.itemb.ownCardsHint : T.itemb.oppCardsHint));
-      if (isMine && cards?.length) {
-        const total = cards.reduce((a, c) => a + (c.total ?? 0), 0);
-        b.append(el('div', 'ib-total', String(total)));
+      if (isMine && cards?.length && state.ibMyTotal !== undefined && state.ibMyTotal !== null) {
+        // 合计由引擎代算(软 A 记 11),不能把每张牌的点数直接硬加。
+        b.append(el('div', 'ib-total', String(state.ibMyTotal)));
       }
       return b;
     };
@@ -1895,7 +1900,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     ibTable.append(el('div', 'ib-face-rule', T.itemb.faceRule));
 
     // 道具陈列:规则是双方道具全程公开(只有用不用保密),两边都看得到对方的道具。显示道具名而非内部 id。
-    const ibItemName = (id: string): string => itemDef(id as ItemId).name;
+    const ibItemName = (id: string): string => T.itemb.itemNames[id as ItemId] ?? itemDef(id as ItemId).name;
     const itemRow = el('div', 'ib-items ib-wallet');
     itemRow.append(el('div', 'ib-item-line', `${T.itemb.items}:${(state.myItems ?? []).length ? state.myItems!.map(ibItemName).join('、') : T.itemb.noItems}`));
     itemRow.append(el('div', 'ib-item-line', T.itemb.oppItems(state.oppItemCount ?? 0, (state.oppItems ?? []).map(ibItemName).join('、'))));
@@ -1909,8 +1914,8 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     }
     ibTable.append(itemRow);
 
-    // 结算结果横幅
-    if (state.itembLastResult && state.phase !== 'shop' && state.phase !== 'decide') {
+    // 结算结果横幅(只在本局已结束的 over/matchOver 阶段显示,避免上一局结果串到新一局)
+    if (state.itembLastResult && (state.phase === 'over' || state.phase === 'matchOver')) {
       const r = state.itembLastResult;
       const banner = el('div', 'ib-result');
       banner.append(el('span', undefined, r.winner === 'carry'
@@ -1932,15 +1937,30 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       controlsPanel.append(shopHint);
       const currentItems = (state.myItems ?? []).length;
       controlsPanel.append(el('div', 'ib-shop-capacity', `${currentItems}/3 ${T.itemb.items} · ${Math.max(0, 3 - currentItems)} ${T.itemb.shopSlotsLeft}`));
+      // 满手时提供弃牌入口:否则 3 件在手既不能选也不能买。
+      if (currentItems >= 3) {
+        const discardWrap = el('div', 'ib-shop-discard');
+        discardWrap.append(el('div', 'ib-controls-hint', T.itemb.shopFullHint));
+        for (const [i, id] of (state.myItems ?? []).entries()) {
+          const name = ibItemName(id);
+          const discardBtn = el('button', undefined, T.itemb.discardNamed(name));
+          discardBtn.type = 'button';
+          discardBtn.addEventListener('click', () => askConfirm(T.itemb.discardNamed(name), T.itemb.confirmDiscard(name), () => act('ib-discard', { index: i })), { signal: ctx.signal });
+          discardWrap.append(discardBtn);
+        }
+        controlsPanel.append(discardWrap);
+      }
       const shopCards = el('div', 'ib-shop-grid');
       let totalCost = 0;
       for (const o of choices) {
         const def = itemDef(o.item as ItemId);
+        const itemLabel = T.itemb.itemNames[o.item as ItemId] ?? def.name;
+        const effectLabel = T.itemb.itemEffects[o.item as ItemId] ?? def.effect;
         const selected = ui.ibShopPicked.has(o.item);
         const btn = el('button', `ib-shop-card ${selected ? 'sel' : ''}`, '');
         btn.type = 'button';
         btn.setAttribute('aria-pressed', String(selected));
-        btn.append(el('span', 'ib-shop-name', def.name), el('span', 'ib-shop-price', `${o.price} ${T.chips}`), el('span', 'ib-shop-effect', def.effect));
+        btn.append(el('span', 'ib-shop-name', itemLabel), el('span', 'ib-shop-price', `${o.price} ${T.chips}`), el('span', 'ib-shop-effect', effectLabel));
         btn.addEventListener('click', () => {
           if (ui.ibShopPicked.has(o.item)) ui.ibShopPicked.delete(o.item);
           else if (ui.ibShopPicked.size < 3 && (state.myItems ?? []).length + ui.ibShopPicked.size < 3) ui.ibShopPicked.add(o.item);
@@ -1972,7 +1992,21 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       }
     } else if (wf === 'item') {
       const myItems = state.myItems ?? [];
-      const chosen = new Set<number>();
+      // 选中集合持久化在 ui 里:点目标牌/重渲染不丢已选道具;局面或物品变化时才清空。
+      const itemKey = `${state.round ?? 0}:${state.phase ?? ''}:${myItems.join(',')}:${(state.ibPlayerCards ?? []).map((c) => c.text).join('|')}`;
+      if (ui.ibItemKey !== itemKey) { ui.ibItemKey = itemKey; ui.ibItemPicked.clear(); }
+      const chosen = ui.ibItemPicked;
+      for (const index of [...chosen]) if (index < 0 || index >= myItems.length) chosen.delete(index);
+      const rankOfCardText = (text: string): number | null => {
+        const cleaned = text.replace(/\(\d+\)$/, '');
+        const rank = cleaned.slice(1);
+        if (rank === 'A') return 1;
+        if (rank === 'J') return 11;
+        if (rank === 'Q') return 12;
+        if (rank === 'K') return 13;
+        const n = Number.parseInt(rank, 10);
+        return Number.isFinite(n) ? n : null;
+      };
       const selectionPreview = el('div', 'ib-preview');
       let previewLine: string | null = null;
       const updateSelectionPreview = (): void => {
@@ -1985,9 +2019,12 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
         if (lighterIndex >= 0 && ownCard) {
           const item = myItems[lighterIndex]!;
           const value = ownCard.total;
+          const rank = rankOfCardText(ownCard.text);
+          const maxRank = item === 'lighter' ? 9 : 10;
           if (value === null) {
             previewLine = '';
-          } else if (ownCard.text.includes('(')) {
+          } else if (ownCard.text.includes('(') || rank === null || rank > maxRank) {
+            // 与引擎 ibModifiable 同一套边界:打火机仅 A–9,威士忌仅 A–10(J/Q/K 无效)。
             selectionPreview.classList.add('warning');
             previewLine = T.itemb.itemInvalidTarget;
           } else {
@@ -2006,14 +2043,15 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       refreshItemPreview = updateSelectionPreview;
       const use = el('button', 'primary', T.itemb.useItems);
       use.type = 'button';
-      use.disabled = true;
+      use.disabled = chosen.size === 0;
       for (const [i, item] of myItems.entries()) {
-        const btn = el('button', 'ib-offer', '');
-        btn.append(el('span', 'ib-offer-name', ibItemName(item)), el('span', 'ib-offer-effect', T.itemb.itemNameEffects[item as 'lighter' | 'whiskey' | 'magnifier'] ?? itemDef(item as ItemId).effect));
+        const btn = el('button', `ib-offer${chosen.has(i) ? ' sel' : ''}`, '');
+        btn.append(el('span', 'ib-offer-name', ibItemName(item)), el('span', 'ib-offer-effect', T.itemb.itemNameEffects[item as 'lighter' | 'whiskey' | 'magnifier'] ?? T.itemb.itemEffects[item as ItemId] ?? itemDef(item as ItemId).effect));
         btn.type = 'button';
         btn.addEventListener('click', () => {
-          if (chosen.has(i)) { chosen.delete(i); btn.classList.remove('sel'); }
-          else if (chosen.size < 2) { chosen.add(i); btn.classList.add('sel'); }
+          if (chosen.has(i)) chosen.delete(i);
+          else if (chosen.size < 2) chosen.add(i);
+          btn.classList.toggle('sel', chosen.has(i));
           use.disabled = chosen.size === 0;
           updateSelectionPreview();
         }, { signal: ctx.signal });
@@ -2089,7 +2127,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     } else if (state.phase === 'matchOver') {
       const again = el('button', 'primary', T.itemb.playAgain);
       again.type = 'button';
-      again.addEventListener('click', () => act('newgame', { game: 'itemb' }), { signal: ctx.signal });
+      again.addEventListener('click', () => act('againItemb'), { signal: ctx.signal });
       controls.append(again);
     } else {
       controls.append(el('span', 'ib-wait', T.itemb.waiting));

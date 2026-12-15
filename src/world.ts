@@ -56,7 +56,7 @@ import { buildSpectateSnapshot } from './online-spectate.ts';
 import { loadMatches, MATCHES_LIMIT, saveMatches, type MatchRecord } from './matches.ts';
 import {
   IB_ACTIONS, ibApplyAction, ibBustChance, ibNewState, ibBuy, ibSkipShop, ibCommitDecision, ibCommitItems,
-  ibRaise, ibCall, ibView, ibRaiseCap, ibHandValue, itemDef, autoPickGlue,
+  ibRaise, ibCall, ibView, ibRaiseCap, ibHandValue, itemName, autoPickGlue,
   type ItemBlackjackState, type ItemId,
 } from './item-blackjack.ts';
 import { holdemInsight } from './holdem-insight.ts';
@@ -1705,7 +1705,7 @@ export class CasinoWorld implements World {
       prepareStart: () => () => {
         const state = this.state!;
         const rng = this.opts.rng ?? Math.random;
-        state.itemBlackjack = ibNewState(this.opts.cfg.startChips, rng);
+        state.itemBlackjack = ibNewState(this.opts.cfg.startChips, rng, new Date().toISOString(), readModelLanguage(this.opts.botDir));
         state.game = 'itemb';
         this.itembNotifiedFp = '';
         this.save();
@@ -1715,7 +1715,10 @@ export class CasinoWorld implements World {
       canResume: ({ itemBlackjack: ib }) => ib?.phase !== 'matchOver',
       resume: ({ itemBlackjack: ib }) => {
         // 续局重新通知并安排兜底，不能被离开前的回合指纹过滤。
-        if (ib) this.notifyItembTurn(true);
+        if (ib) {
+          ib.lang = readModelLanguage(this.opts.botDir);
+          this.notifyItembTurn(true);
+        }
       },
       rounds: ({ itemBlackjack: ib }) => ib ? Math.max(0, ib.round - Number(ib.lastResult?.round !== ib.round)) : 0,
       archiveLedger: ({ itemBlackjack: ib }, startChips, ledger) => {
@@ -1828,12 +1831,14 @@ export class CasinoWorld implements World {
   /** 21点道具版:当前对局状态文本(casino_itemb status / casino_table status 分支复用)。 */
   private itembStatusText(ib: ItemBlackjackState): string {
     const mt = this.mt();
+    const lang = readModelLanguage(this.opts.botDir);
     const view = ibView(ib, 'ai');
     const bankerIsYou = view.banker === 'ai';
     // 改造过的牌在 c.text 里已带修正点数;未改造的牌不逐张标点数(A 会被读成 1),合计由下一行给出。
     const myCards = view.aiCards.map((c) => c.text).join(' ');
     const oppCards = view.playerCards.map((c) => c.text).join(' ');
-    const itemNames = (ids: ItemId[]): string => ids.map((id) => itemDef(id).name).join('、');
+    const sep = lang === 'en' ? ', ' : '、';
+    const itemNames = (ids: ItemId[]): string => ids.map((id) => itemName(id, lang)).join(sep);
     const lines = [
       mt.statusGameItemb + ' ' + mt.itembStatusHead(view.round, bankerIsYou, view.baseBet, view.pot),
       mt.itembStatusChips(view.aiChips, view.playerChips),
@@ -1848,8 +1853,15 @@ export class CasinoWorld implements World {
     lines.push(mt.itembStatusItems(itemNames(view.myItems), itemNames(view.oppItems)));
     if (view.waitingFor === 'raise') lines.push(mt.itembStatusRaise(view.raise.cap, view.raise.forced, view.raise.bankerBonus));
     if (view.waitingFor === 'call') lines.push(mt.itembStatusCall(view.raise.amount, view.aiChips, view.pot));
-    if (view.offers.length && view.waitingFor === 'shop') lines.push('在售:' + view.offers.map((o) => itemDef(o.item).name + '(' + o.price + ')').join('、'));
-    if (view.glueChoices) lines.push('胶水重抽二选一:' + view.glueChoices.map((c, i) => `${i} = ${formatCard(c)}${c.value !== undefined ? `(改造点数 ${c.value})` : ''}`).join(' / ') + ';用 casino_itemb 的 glue(带 index)选定。');
+    if (view.offers.length && view.waitingFor === 'shop') {
+      lines.push((lang === 'en' ? 'On sale: ' : '在售:') + view.offers.map((o) => itemName(o.item, lang) + '(' + o.price + ')').join(sep));
+    }
+    if (view.glueChoices) {
+      const choices = view.glueChoices.map((c, i) => `${i} = ${formatCard(c)}${c.value !== undefined ? `(${lang === 'en' ? 'modified value' : '改造点数'} ${c.value})` : ''}`).join(' / ');
+      lines.push(lang === 'en'
+        ? `Glue redraw choice: ${choices}; pick with casino_itemb glue (with index).`
+        : `胶水重抽二选一:${choices};用 casino_itemb 的 glue(带 index)选定。`);
+    }
     if (view.privateReceipts.length) lines.push(...view.privateReceipts);
     lines.push(view.waitingFor ? mt.itembStatusTurn : mt.itembStatusWait);
     return lines.join('\n');
@@ -1870,6 +1882,7 @@ export class CasinoWorld implements World {
 
   private runItembAction(ib: ItemBlackjackState, side: Parameters<typeof ibApplyAction>[1], action: Parameters<typeof ibApplyAction>[2], args: Record<string, unknown>): string | null {
     const before = ib.lastResult;
+    ib.lang = readModelLanguage(this.opts.botDir);
     const err = ibApplyAction(ib, side, action, args, this.opts.rng ?? Math.random, nowIso(this.opts.timezone));
     if (!err) this.finishItembAction(ib, before);
     return err;
@@ -1942,6 +1955,7 @@ export class CasinoWorld implements World {
   private itembFallbackPlay(): void {
     const ib = this.state?.itemBlackjack;
     if (!ib || this.state?.game !== 'itemb') return;
+    ib.lang = readModelLanguage(this.opts.botDir);
     const rng = this.opts.rng ?? Math.random;
     const now = new Date().toISOString();
     const view = ibView(ib, 'ai');
@@ -4024,6 +4038,14 @@ export class CasinoWorld implements World {
       this.startHanafuda();
       return this.snapshot();
     }
+    if (action === 'againItemb') {
+      // 再来一场:整场打完的 21 点道具版,先归档已结束场次,再以初始筹码重开。
+      if (state.game !== 'itemb' || !state.itemBlackjack || state.itemBlackjack.phase !== 'matchOver') throw new Error(mt.errAgainOnlyFinished);
+      this.archiveSession('itemb', true);
+      this.freshSeatsFor('itemb');
+      this.localGames.itemb.prepareStart({}, mt)();
+      return this.snapshot();
+    }
     if (action === 'leave') {
       // 返回大厅:对局挂起而非作废——再开同一游戏时面板会问「继续还是重新开始」。
       // settle 模型下筹码全程未动账,挂起无损;异步中段(庄家打牌/发牌)不允许中途离开。
@@ -4032,6 +4054,12 @@ export class CasinoWorld implements World {
       if ((state.blackjack as (BlackjackState & { dealing?: boolean }) | null)?.dealing) throw new Error(mt.dealerTurnInProgress);
       if (state.holdem && state.holdem.phase === 'runout') throw new Error(mt.holdemDealing);
       const leaving = state.game;
+      // 已结束(不可续)的场次离开即归档,避免 matchOver 后的整场记录丢失。
+      if (!this.canResumeLocalGame(leaving)) {
+        this.archiveSession(leaving, true);
+        this.broadcast();
+        return this.snapshot();
+      }
       state.game = null;
       // 离开前把当前座位存回所属游戏的槽位(筹码保持离开时的样子)。
       if (this.localGames[leaving].usesTableSeats) {

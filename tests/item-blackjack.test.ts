@@ -4,6 +4,7 @@ import {
   ibNextRound, ibRaise, ibCall, ibView, ibCardPoints, ibHandValue, ibModifiable,
   ITEM_DEFS, type IBCard, type ItemBlackjackState, type Side,
 } from '../src/item-blackjack.ts';
+import { modelText } from '../src/model-text.ts';
 
 /** 定牌洗牌源:按给定序列依次发牌,用完循环。 */
 function deckRng(cards: IBCard[]): () => number {
@@ -105,6 +106,9 @@ describe('21点道具版 · 对局流程', () => {
     expect(s.lastResult?.winner).toBe('player');
     expect(s.lastResult?.pot).toBe(potBefore);
     expect(s.ai.items).toContain('fog'); // 道具没被消耗
+    // 公开日志应写弃牌方(AI),不能把赢家写成弃牌方。
+    expect(s.lastResult?.itemLog.some((line) => line.includes('AI弃牌'))).toBe(true);
+    expect(s.lastResult?.itemLog.some((line) => line.includes('玩家弃牌'))).toBe(false);
   });
 
   it('双方都停牌 → 同点庄家判负', () => {
@@ -232,23 +236,183 @@ describe('21点道具版 · 信息与道具效果', () => {
     expect(s.ai.cards[0]!.hidden).toBe(false);
   });
 
-  it('庄家道具致闲家爆牌 → 闲家道具消耗无效', () => {
+  it('庄家道具致闲家爆牌 → 闲家道具消耗无效(不能自救)', () => {
     const s = fresh();
     s.banker = 'ai';
-    s.ai.cards = [C(10), C(7)];
-    s.player.cards = [C(10), C(6)];
-    s.ai.items = ['lighter'];
-    s.player.items = ['scratch'];
+    // 庄家 6+2=8;闲家 10+6+4=20。庄家魔术帽用 6 换走闲家的 4 → 闲家 10+6+6=22 爆牌。
+    s.ai.cards = [C(6), C(2)];
+    s.player.cards = [C(10), C(6), C(4)];
+    s.ai.items = ['hat'];
+    s.player.items = ['whiskey'];
     toDecide(s);
     ibCommitDecision(s, 'ai', 'stand', () => 0.5);
     ibCommitDecision(s, 'player', 'stand', () => 0.5);
-    // 庄家用魔术帽把闲家的 6 换成自己的 7(闲家不变爆);这里直接构造庄家先手让闲家爆:
-    // 庄家把闲家的暗牌换成一张 10,闲家 10+10=20 不爆——改用放大镜场景验证"无效但消耗"分支。
-    // 本例改为:庄家故意把闲家 6 换上高牌需多张,简化为检查闲家道具在庄家道具后仍被消耗。
-    s.ai.items = ['hat'];
-    ibCommitItems(s, 'ai', [{ item: 'hat', ownIndex: 1, targetIndex: 1 }], () => 0.5);
-    ibCommitItems(s, 'player', [{ item: 'scratch' }], () => 0.5);
-    expect(s.player.items).not.toContain('scratch'); // 无论是否有效,道具都消耗
+    expect(s.phase).toBe('item');
+    expect(ibCommitItems(s, 'ai', [{ item: 'hat', ownIndex: 0, targetIndex: 2 }], () => 0.5)).toBeNull();
+    expect(ibCommitItems(s, 'player', [{ item: 'whiskey', cardIndex: 2 }], () => 0.5)).toBeNull();
+    // 闲家的威士忌照常消耗但无效:不能把 6 减成 5,点数仍为 22 爆牌。
+    expect(s.player.cards.map((c) => c.rank)).toEqual([10, 6, 6]);
+    expect(s.player.cards[2]!.value).toBeUndefined();
+    expect(s.player.items).toEqual([]);
+    expect(s.phase).toBe('over');
+    expect(s.lastResult?.winner).toBe('ai');
+    expect(s.lastResult?.reason).toBe('对方爆牌');
+    expect(s.lastResult?.itemLog.some((line) => line.includes('失效'))).toBe(true);
+    // 公开日志的爆牌方是闲家(旧代码把赢家写成了爆牌方)。
+    expect(s.lastResult?.itemLog.some((line) => line.includes('玩家爆牌'))).toBe(true);
+    expect(s.lastResult?.itemLog.some((line) => line.includes('AI爆牌'))).toBe(false);
+  });
+
+  it('闲家原本就爆牌(非庄家道具造成)仍可用道具自救', () => {
+    const s = fresh();
+    s.banker = 'ai';
+    s.ai.cards = [C(10), C(9), C(3)]; // 22 爆
+    s.player.cards = [C(10), C(8), C(4)]; // 22 爆
+    s.ai.items = [];
+    s.player.items = ['whiskey'];
+    toDecide(s);
+    ibCommitDecision(s, 'ai', 'stand', () => 0.5);
+    ibCommitDecision(s, 'player', 'stand', () => 0.5);
+    expect(ibCommitItems(s, 'ai', [], () => 0.5)).toBeNull();
+    expect(ibCommitItems(s, 'player', [{ item: 'whiskey', cardIndex: 2 }], () => 0.5)).toBeNull();
+    // 闲家的威士忌生效:4→3,22→21,赢下庄家 22 爆牌。
+    expect(s.player.cards[2]!.value).toBe(3);
+    expect(s.phase).toBe('over');
+    expect(s.lastResult?.winner).toBe('player');
+    expect(s.lastResult?.reason).toBe('对方爆牌');
+    expect(s.player.items).toEqual([]);
+    expect(s.lastResult?.itemLog.some((line) => line.includes('AI爆牌'))).toBe(true);
+    expect(s.lastResult?.itemLog.some((line) => line.includes('失效'))).toBe(false);
+  });
+
+  it('放大镜点到明牌不会回退改看另一张暗牌,道具消耗但无效', () => {
+    const s = fresh();
+    s.banker = 'ai';
+    s.ai.cards = [C(10), C(7)];
+    s.player.cards = [C(10), { ...C(5), hidden: true }]; // 第 0 张明牌、第 1 张暗牌 ♦5
+    s.ai.items = ['magnifier'];
+    s.player.items = [];
+    toDecide(s);
+    ibCommitDecision(s, 'ai', 'stand', () => 0.5);
+    ibCommitDecision(s, 'player', 'stand', () => 0.5);
+    ibCommitItems(s, 'ai', [{ item: 'magnifier', targetIndex: 0 }], () => 0.5);
+    ibCommitItems(s, 'player', [], () => 0.5);
+    expect(s.privateReceipts.ai.some((line) => line.includes('♦5'))).toBe(false);
+    expect(s.privateReceipts.ai.some((line) => line.includes('不是暗牌'))).toBe(true);
+    expect(s.publicLog.some((line) => line.includes('不是暗牌'))).toBe(true);
+    expect(s.publicLog.some((line) => line.includes('♦5'))).toBe(false);
+    expect(s.ai.items).toEqual([]);
+  });
+});
+
+describe('21点道具版 · 复检回归(第二轮)', () => {
+  it('商店双方都完成购买时清空剩余在售道具', () => {
+    const s = fresh();
+    s.phase = 'shop';
+    s.ai.items = [];
+    s.player.items = [];
+    s.shopDone = { ai: false, player: false };
+    s.offers = [{ item: 'fog', price: 20 }, { item: 'candle', price: 20 }, { item: 'scratch', price: 20 }];
+    expect(ibBuy(s, 'ai', ['fog'])).toBeNull();
+    expect(s.offers.map((o) => o.item)).toEqual(['candle', 'scratch']);
+    expect(ibBuy(s, 'player', ['candle'])).toBeNull();
+    expect(s.phase).toBe('decide');
+    expect(s.offers).toEqual([]);
+  });
+
+  it('已完成购买或密封决策后不能再弃道具', () => {
+    const s = fresh();
+    s.phase = 'shop';
+    s.offers = [{ item: 'fog', price: 20 }];
+    s.shopDone = { ai: false, player: false };
+    s.player.items = ['fog', 'candle'];
+    expect(ibSkipShop(s, 'player')).toBeNull();
+    expect(ibDiscard(s, 'player', 0)).toEqual(expect.stringContaining('不能再弃道具'));
+    expect(s.player.items).toHaveLength(2);
+
+    const t = fresh();
+    toDecide(t);
+    t.player.items = ['fog'];
+    expect(ibCommitDecision(t, 'player', 'stand', () => 0.5)).toBeNull();
+    expect(ibDiscard(t, 'player', 0)).toEqual(expect.stringContaining('不能再弃道具'));
+    expect(t.player.items).toHaveLength(1);
+  });
+
+  it('黄金筹码豁免:庄家加注后自动豁免继续,不进入跟注等待', () => {
+    const s = fresh();
+    s.banker = 'ai';
+    s.ai.cards = [C(10), C(8)]; // 18
+    s.player.cards = [C(10), C(7)]; // 17
+    s.ai.items = [];
+    s.player.items = ['goldchip'];
+    toDecide(s);
+    ibCommitDecision(s, 'ai', 'stand', () => 0.5);
+    ibCommitDecision(s, 'player', 'stand', () => 0.5);
+    ibCommitItems(s, 'ai', [], () => 0.5);
+    ibCommitItems(s, 'player', [{ item: 'goldchip' }], () => 0.5);
+    expect(s.phase).toBe('raise');
+    expect(s.raise.exemptSide).toBe('player');
+    expect(ibRaise(s, 'ai', 10, () => 0.5)).toBeNull();
+    // 庄家加注 100(黄金筹码强制下限),闲家豁免自动生效并结算为双方停牌比点。
+    expect(s.phase).toBe('over');
+    expect(s.lastResult?.winner).toBe('ai');
+    expect(s.lastResult?.reason).toBe('点数更高');
+    expect(s.lastResult?.itemLog.some((line) => line.includes('豁免'))).toBe(true);
+    expect(s.raise.exemptSide).toBeNull();
+  });
+
+  it('黄金筹码由庄家自己使用:加注为 100+声明额,闲家仍需正常跟注', () => {
+    const s = fresh();
+    s.banker = 'ai';
+    s.ai.cards = [C(10), C(8)];
+    s.player.cards = [C(10), C(7)];
+    s.ai.items = ['goldchip'];
+    s.player.items = [];
+    toDecide(s);
+    ibCommitDecision(s, 'ai', 'stand', () => 0.5);
+    ibCommitDecision(s, 'player', 'stand', () => 0.5);
+    ibCommitItems(s, 'ai', [{ item: 'goldchip' }], () => 0.5);
+    ibCommitItems(s, 'player', [], () => 0.5);
+    expect(s.phase).toBe('raise');
+    expect(ibRaise(s, 'ai', null, () => 0.5)).toEqual(expect.stringContaining('不能放弃'));
+    expect(ibRaise(s, 'ai', 10, () => 0.5)).toBeNull();
+    // 庄家自己用黄金筹码:实际投入 100+10=110;闲家没有豁免,必须正常跟注。
+    expect(s.phase).toBe('call');
+    expect(s.raise.amount).toBe(110);
+    expect(s.raise.exemptSide).toBeNull();
+    expect(ibView(s, 'player').waitingFor).toBe('call');
+  });
+
+  it('中英文规则书里的动作名与 casino_itemb 实际动作一致', () => {
+    const zh = modelText('zh', '伙伴').rulesItemb;
+    const en = modelText('en', 'Pal').rulesItemb;
+    for (const text of [zh, en]) {
+      expect(text).toContain('shop');
+      expect(text).toContain('discard');
+      expect(text).toContain('call:true');
+      expect(text).toContain('call:false');
+      expect(text).not.toContain('foldToRaise');
+      expect(text).not.toContain(' buy ');
+    }
+  });
+
+  it('英文部署的引擎日志与私有回执使用英文', () => {
+    const s = ibNewState(1000, () => 0.5, '2026-12-15T00:00:00.000Z', 'en');
+    expect(s.publicLog[0]).toContain('Round 1 begins');
+    expect(s.publicLog[0]).not.toMatch(/[\u4e00-\u9fff]/);
+    s.banker = 'ai';
+    s.ai.cards = [C(10), C(7)];
+    s.player.cards = [C(8), C(6)];
+    s.ai.items = [];
+    s.player.items = ['lighter'];
+    s.phase = 'item';
+    s.drewBy = { ai: false, player: false };
+    ibCommitItems(s, 'ai', [], () => 0.5);
+    ibCommitItems(s, 'player', [{ item: 'lighter', cardIndex: 0 }], () => 0.5);
+    expect(s.privateReceipts.player[0]).toContain('Lighter applied');
+    expect(s.privateReceipts.player[0]).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(s.publicLog.some((line) => line.includes('Player modified'))).toBe(true);
+    expect(s.publicLog.some((line) => /[\u4e00-\u9fff]/.test(line))).toBe(false);
   });
 });
 
