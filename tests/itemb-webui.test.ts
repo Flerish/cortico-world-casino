@@ -225,6 +225,46 @@ it('道具版不可逆决策确认可由 Escape 取消且不发送动作', async
   }
 });
 
+it('道具阶段无道具时显示提示；跳过确认后提交空 uses 且保留库存', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'casino-itemb-webui-'));
+  try {
+    const table = newTable(CASINO_DEFAULTS.startChips);
+    table.game = table.seatsOwner = 'itemb';
+    const ib = table.itemBlackjack = ibNewState(CASINO_DEFAULTS.startChips, zeroRng);
+    ib.phase = 'item';
+    ib.player.cards = [{ rank: 7, suit: 0 }, { rank: 3, suit: 2 }];
+    ib.ai.cards = [{ rank: 9, suit: 1 }, { rank: 2, suit: 0, hidden: true }];
+    ib.player.items = [];
+    ib.ai.items = [];
+    ib.player.commitDecision = 'stand';
+    ib.ai.commitDecision = 'stand';
+    // 模拟 AI 已密封提交空列表，轮到玩家提交本周期道具。
+    ib.ai.commitItems = [];
+    saveTable(dir, table);
+    const { root, dom, abort, world } = await mountPanel();
+    try {
+      const rpc = (root as unknown as { calls: ReturnType<typeof vi.fn> }).calls;
+      expect(root.querySelector('.ib-controls-hint')?.textContent).toContain('没有道具');
+      const skip = [...root.querySelectorAll<HTMLButtonElement>('.ib-controls button')].find((button) => button.textContent === '不用道具')!;
+      skip.click();
+      expect(root.querySelector('[role="dialog"]')?.textContent).toContain('未使用道具会保留');
+      expect(rpc).not.toHaveBeenCalledWith('action', expect.anything());
+      root.querySelector<HTMLButtonElement>('.ib-confirm-actions button.primary')!.click();
+      await vi.waitFor(() => expect(rpc.mock.calls.some(([method, args]) => method === 'action' && args?.[0] && (args[0] as { action?: string }).action === 'ib-use')).toBe(true));
+      const useCall = rpc.mock.calls.find(([method, args]) => method === 'action' && args?.[0] && (args[0] as { action?: string }).action === 'ib-use');
+      expect(useCall).toEqual(['action', [{ action: 'ib-use', uses: [] }]]);
+      expect(itembState().player.items).toEqual([]);
+    } finally {
+      abort.abort();
+      vi.unstubAllGlobals();
+      dom.window.close();
+      await world.stop();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('道具阶段点牌定索引：改牌/换牌/看牌都用点选位置，弃道具弃选中的那件', async () => {
   dir = mkdtempSync(join(tmpdir(), 'casino-itemb-webui-'));
   try {
@@ -238,9 +278,12 @@ it('道具阶段点牌定索引：改牌/换牌/看牌都用点选位置，弃�
     const { root, dom, abort, world } = await mountPanel();
     try {
       const rpc = (root as unknown as { calls: ReturnType<typeof vi.fn> }).calls;
-      // 道具按钮显示名称而不是内部 id
-      const itemNames = () => [...root.querySelectorAll<HTMLButtonElement>('.ib-controls .ib-offer')].map((b) => b.textContent);
+      // 道具按钮显示名称和简短效果说明，而不是内部 id
+      const itemNames = () => [...root.querySelectorAll<HTMLButtonElement>('.ib-controls .ib-offer')].map((b) => b.querySelector('.ib-offer-name')?.textContent);
       expect(itemNames()).toEqual(['打火机', '魔术帽', '刮刮乐']);
+      expect(root.querySelector('.ib-controls .ib-offer .ib-offer-effect')?.textContent).toContain('自身牌点数 +1');
+      expect(root.querySelector<HTMLButtonElement>('.ib-controls button:not(.ib-offer)')?.textContent).toBe('使用道具(最多2件)');
+      expect(root.querySelector<HTMLDivElement>('.ib-preview')?.hidden).toBe(true);
       // 点自己的第二张牌、对方的第一张牌作为目标位置(每次点牌后控件区重渲染,重新取按钮)
       const myRow = root.querySelectorAll<HTMLElement>('.ib-side:nth-child(2) .ib-card');
       const oppRow = root.querySelectorAll<HTMLElement>('.ib-side:nth-child(1) .ib-card');
@@ -256,8 +299,11 @@ it('道具阶段点牌定索引：改牌/换牌/看牌都用点选位置，弃�
       await vi.waitFor(() => expect(itemNames()).toEqual(['打火机', '魔术帽']));
       // 选中打火机与魔术帽后使用:改造用自己的第二张,换牌用自己第二张换对方第一张
       const itemButtons = [...root.querySelectorAll<HTMLButtonElement>('.ib-controls .ib-offer')];
-      expect(itemButtons.map((b) => b.textContent)).toEqual(['打火机', '魔术帽']);
+      expect(itemButtons.map((b) => b.querySelector('.ib-offer-name')?.textContent)).toEqual(['打火机', '魔术帽']);
       itemButtons[0]!.click();
+      expect(root.querySelector<HTMLDivElement>('.ib-preview')?.hidden).toBe(false);
+      expect(root.querySelector('.ib-preview')?.textContent).toContain('打火机');
+      expect(root.querySelector('.ib-preview')?.textContent).toContain('8 → 9');
       itemButtons[1]!.click();
       const use = [...root.querySelectorAll<HTMLButtonElement>('.ib-controls button')].find((b) => b.textContent!.includes('使用'))!;
       use.click();

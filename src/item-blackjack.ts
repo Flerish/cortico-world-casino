@@ -551,7 +551,9 @@ function applyItem(state: ItemBlackjackState, side: Side, u: ItemUse, rng: () =>
       const idx = u.cardIndex ?? 0;
       const card = me.cards[idx];
       if (card && ibModifiable(card, u.item)) {
-        card.value = ibCardPoints(card) + (u.item === 'lighter' ? 1 : -1);
+        const before = ibCardPoints(card);
+        card.value = before + (u.item === 'lighter' ? 1 : -1);
+        logPrivate(state, side, `${itemDef(u.item).name}生效：你的第 ${idx + 1} 张牌点数 ${before} → ${card.value}`);
         logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}改造了第 ${idx + 1} 张牌的点数。`);
       } else {
         logPublic(state, `${side === 'ai' ? 'AI' : '玩家'}的${itemDef(u.item).name}对目标牌无效(道具已消耗)。`);

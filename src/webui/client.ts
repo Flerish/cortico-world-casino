@@ -381,8 +381,21 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     .ib-card.hidden { border: 2px solid #8bb5df; }
     .ib-controls .sel { outline: 2px solid #f0d47a; background: rgba(240,212,122,.22); }
     .ib-controls .ib-offer { flex: 1 1 125px; }
-    .ib-controls-hint { color: #ded7c7; font-size: 11px; line-height: 1.45; text-align: center; }
-    .ib-offer { font-variant-numeric: tabular-nums; }
+    .ib-controls-hint { color: #ded7c7; font-size: 12px; line-height: 1.5; text-align: center; }
+    .ib-preview { color: #fff0b5; background: rgba(0,0,0,.3); border: 1px solid rgba(240,212,122,.35); border-radius: 8px; padding: 7px 10px; text-align: center; font-size: 12px; }
+    .ib-preview.warning { color: #ffd0c7; border-color: rgba(230,110,90,.7); background: rgba(100,25,20,.35); }
+    .ib-mod-badge { position: absolute; bottom: 3px; left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: 9px; font-weight: 800; color: #fff4c5; background: #9d5d12; border-radius: 999px; padding: 1px 5px; box-shadow: 0 1px 5px rgba(0,0,0,.45); }
+    .ib-card.modified .ib-card-total { font-size: 14px; color: #a04418; animation: itemPulse .75s ease-out 1; }
+    .ib-receipt { color: #fff0b5; background: linear-gradient(135deg, rgba(111,76,19,.72), rgba(0,0,0,.32)); border: 1px solid rgba(240,212,122,.7); box-shadow: 0 0 0 2px rgba(240,212,122,.12), 0 4px 12px rgba(0,0,0,.32); padding: 9px 12px; border-radius: 9px; }
+    .ib-receipt-line { font-size: 14px; line-height: 1.5; font-weight: 700; }
+    .ib-receipt-line + .ib-receipt-line { border-top: 1px solid rgba(240,212,122,.22); margin-top: 4px; padding-top: 4px; }
+    @keyframes itemPulse { 0% { transform: scale(1); text-shadow: none; } 45% { transform: scale(1.28); text-shadow: 0 0 12px #ffd778; } 100% { transform: scale(1); text-shadow: none; } }
+    @keyframes receiptArrive { from { opacity: .45; transform: translateY(5px); box-shadow: 0 0 0 4px rgba(240,212,122,.38); } to { opacity: 1; transform: none; } }
+    .ib-receipt.arrive { animation: receiptArrive .55s ease-out 1; }
+    @media (prefers-reduced-motion: reduce) { .ib-card.modified .ib-card-total, .ib-receipt.arrive { animation: none; } }
+    .ib-offer { font-variant-numeric: tabular-nums; display: flex; flex-direction: column; gap: 3px; align-items: center; }
+    .ib-offer-name { font-weight: 800; }
+    .ib-offer-effect { font-size: 12px; line-height: 1.35; color: #fff0b5; }
     .ib-wait { color: #ded7c7; font-size: 12px; }
     .ib-card { width: 56px; height: 78px; position: relative; border-radius: 6px; background: linear-gradient(145deg, #fffdf4, #e8dec7); color: #16221a;
       display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
@@ -1587,6 +1600,8 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
           build.append(chip);
         }
         const allin = el('div', 'chip chip-gold', maxTo === allinTarget ? T.holdem.allin : T.holdem.maxTarget);
+        allin.title = maxTo === allinTarget ? T.holdem.allin : T.holdem.maxTarget === '最高' ? '最高合法金额' : 'Highest legal amount';
+        allin.setAttribute('aria-label', allin.title);
         allin.addEventListener('click', () => {
           ui.bet = maxTo;
           sync();
@@ -1825,8 +1840,17 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     ibTable.append(head, el('div', 'ib-phase', phaseLabel));
 
     const cardRow = el('div', 'ib-cards');
+    let refreshItemPreview: (() => void) | null = null;
     // 道具阶段可点选位置:自己一张(改造/换出)与对方一张(换入/窥看),点选即更新选中索引。
     const ibPickable = wf === 'item';
+    const modifiedCardIndices = (state.ibPlayerCards ?? []).flatMap((card, index) => {
+      const match = card.text.match(/\((\d+)\)$/);
+      if (!match) return [];
+      const value = Number(match[1]);
+      const rank = card.text.replace(/\(\d+\)$/, '').slice(1);
+      const base = rank === 'A' ? 1 : ['J', 'Q', 'K'].includes(rank) ? 10 : Number.parseInt(rank, 10);
+      return Number.isFinite(base) && value !== base ? [{ index, delta: value - base }] : [];
+    });
     const sideBlock = (title: string, cards: Array<{ text: string; total: number | null }> | undefined, isMine: boolean) => {
       const b = el('div', 'ib-side');
       b.append(el('div', 'ib-side-title', title));
@@ -1836,7 +1860,8 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
         const hidden = c.text === T.itemb.hidden;
         const cardIdentity = hidden ? `hidden-${i}` : c.text;
         const motionKey = `ib-r${state.round ?? 0}-${isMine ? 'p' : 'a'}-${cardIdentity}`;
-        const ce = el('div', `ib-card ${hidden ? 'hidden' : 'face-up'}`);
+        const modification = isMine ? modifiedCardIndices.find((entry) => entry.index === i) : undefined;
+        const ce = el('div', `ib-card ${hidden ? 'hidden' : 'face-up'}${modification ? ' modified' : ''}`);
         ce.dataset.motionKey = motionKey;
         const wasHidden = oldCardRects.has(`ib-r${state.round ?? 0}-${isMine ? 'p' : 'a'}-hidden-${i}`);
         const wasPresent = oldCardRects.has(motionKey);
@@ -1846,10 +1871,12 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
         ce.append(el('span', 'ib-card-state', hidden ? T.itemb.faceDown : T.itemb.faceUp));
         ce.append(el('span', 'ib-card-face', c.text));
         if (c.total !== null) ce.append(el('span', 'ib-card-total', String(c.total)));
+        if (modification) ce.append(el('span', 'ib-mod-badge', T.itemb.modifiedBy(modification.delta > 0 ? 'lighter' : 'whiskey', modification.delta)));
         if (ibPickable && i === selIndex) ce.classList.add('sel');
         if (ibPickable) ce.classList.add('pickable');
         if (ibPickable) ce.addEventListener('click', () => {
           if (isMine) ui.ibOwnIndex = i; else ui.ibTargetIndex = i;
+          refreshItemPreview?.();
           if (current) render(ctx, current);
         }, { signal: ctx.signal });
         row.append(ce);
@@ -1873,7 +1900,9 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     itemRow.append(el('div', 'ib-item-line', `${T.itemb.items}:${(state.myItems ?? []).length ? state.myItems!.map(ibItemName).join('、') : T.itemb.noItems}`));
     itemRow.append(el('div', 'ib-item-line', T.itemb.oppItems(state.oppItemCount ?? 0, (state.oppItems ?? []).map(ibItemName).join('、'))));
     if ((state.privateReceipts ?? []).length) {
-      const receipt = el('div', 'ib-item-line ib-receipt');
+      const receiptKey = `${state.round ?? 0}:${state.privateReceipts?.join('|') ?? ''}`;
+      const receipt = el('div', `ib-item-line ib-receipt${seenItembCards.has(`receipt-${receiptKey}`) ? '' : ' arrive'}`);
+      seenItembCards.add(`receipt-${receiptKey}`);
       receipt.append(el('div', 'ib-side-title', T.itemb.receipt));
       for (const line of state.privateReceipts!) receipt.append(el('div', 'ib-receipt-line', line));
       itemRow.append(receipt);
@@ -1944,21 +1973,56 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     } else if (wf === 'item') {
       const myItems = state.myItems ?? [];
       const chosen = new Set<number>();
+      const selectionPreview = el('div', 'ib-preview');
+      let previewLine: string | null = null;
+      const updateSelectionPreview = (): void => {
+        selectionPreview.hidden = chosen.size === 0;
+        const lighterIndex = [...chosen].find((index) => myItems[index] === 'lighter' || myItems[index] === 'whiskey') ?? -1;
+        const magnifierIndex = [...chosen].find((index) => myItems[index] === 'magnifier') ?? -1;
+        const ownCard = state.ibPlayerCards?.[ui.ibOwnIndex];
+        const oppCard = state.ibAiCards?.[ui.ibTargetIndex];
+        selectionPreview.classList.remove('warning');
+        if (lighterIndex >= 0 && ownCard) {
+          const item = myItems[lighterIndex]!;
+          const value = ownCard.total;
+          if (value === null) {
+            previewLine = '';
+          } else if (ownCard.text.includes('(')) {
+            selectionPreview.classList.add('warning');
+            previewLine = T.itemb.itemInvalidTarget;
+          } else {
+            const delta = item === 'lighter' ? 1 : -1;
+            previewLine = T.itemb.itemPreview(ibItemName(item), ui.ibOwnIndex + 1, value, value + delta);
+          }
+        } else if (magnifierIndex >= 0) {
+          const hidden = oppCard?.text.includes('🂠') === true;
+          selectionPreview.classList.toggle('warning', !hidden);
+          previewLine = !oppCard ? '' : hidden ? T.itemb.magnifierPreview(ui.ibTargetIndex + 1) : T.itemb.magnifierTargetFaceUp;
+        } else {
+          previewLine = null;
+        }
+        selectionPreview.textContent = chosen.size ? previewLine ?? '' : '';
+      };
+      refreshItemPreview = updateSelectionPreview;
       const use = el('button', 'primary', T.itemb.useItems);
       use.type = 'button';
       use.disabled = true;
       for (const [i, item] of myItems.entries()) {
-        const btn = el('button', 'ib-offer', ibItemName(item));
+        const btn = el('button', 'ib-offer', '');
+        btn.append(el('span', 'ib-offer-name', ibItemName(item)), el('span', 'ib-offer-effect', T.itemb.itemNameEffects[item as 'lighter' | 'whiskey' | 'magnifier'] ?? itemDef(item as ItemId).effect));
         btn.type = 'button';
         btn.addEventListener('click', () => {
           if (chosen.has(i)) { chosen.delete(i); btn.classList.remove('sel'); }
           else if (chosen.size < 2) { chosen.add(i); btn.classList.add('sel'); }
           use.disabled = chosen.size === 0;
+          updateSelectionPreview();
         }, { signal: ctx.signal });
         controls.append(btn);
       }
       // 点选位置决定索引:改造用自己的牌;换牌/窥看用对方的牌(点选高亮见牌区)。
-      controlsPanel.append(el('div', 'ib-controls-hint', T.itemb.pickHint(ui.ibOwnIndex + 1, ui.ibTargetIndex + 1)));
+      controlsPanel.append(el('div', 'ib-controls-hint', myItems.length ? T.itemb.pickHint(ui.ibOwnIndex + 1, ui.ibTargetIndex + 1) : T.itemb.noItemsHint));
+      updateSelectionPreview();
+      controlsPanel.append(selectionPreview);
       use.addEventListener('click', () => {
         const selectedUses = [...chosen].map((i) => {
           const id = myItems[i]!;
@@ -1970,6 +2034,10 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
         askConfirm(T.itemb.useItems, T.itemb.confirmUse, () => act('ib-use', { uses: selectedUses }));
       }, { signal: ctx.signal });
       controls.append(use);
+      const skipItems = el('button', undefined, T.itemb.skipItems);
+      skipItems.type = 'button';
+      skipItems.addEventListener('click', () => askConfirm(T.itemb.skipItems, T.itemb.confirmSkipItems, () => act('ib-use', { uses: [] })), { signal: ctx.signal });
+      controls.append(skipItems);
       // 满手时提供弃牌:弃选中的那件(未选则弃第一件)。
       if (myItems.length >= 3) {
         const discard = el('button', undefined, T.itemb.discard);
