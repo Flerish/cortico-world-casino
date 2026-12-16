@@ -5,6 +5,14 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+/** 一场归档时的 AI 自我记录摘要(1.2.24 起;旧档无此字段)。 */
+export interface MatchReview {
+  /** 21 点基本策略一致情况(本场累计)。 */
+  strategy?: { decisions: number; matched: number };
+  /** 胜率自估累计(0–1 概率之和,本场累计)。 */
+  estimate?: { samples: number; predictedSum: number; actualSum: number };
+}
+
 export interface MatchRecord {
   at: string;
   /** 这一场打过的手数。 */
@@ -14,6 +22,8 @@ export interface MatchRecord {
   aiNet: number;
   playerNet: number;
   winner: 'ai' | 'player' | 'tie';
+  /** 本场结束时的 AI 自我记录摘要;旧档或本场没有任何自估/决策时缺省。 */
+  review?: MatchReview;
 }
 
 const MAX_MATCHES = 10;

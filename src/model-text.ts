@@ -314,6 +314,20 @@ const zh = {
   winRateEstimateMatch: (samples: number, predicted: number, actual: number) => `本场胜率自估:${samples} 手,平均自估 ${predicted}%,实际 ${actual}%。`,
   winRateEstimateRound: (predicted: number, actual: number) => `胜率自估:本局估 ${predicted}%,实际 ${actual}%(赢=100/平=50/输=0)。`,
   winRateEstimateRounds: (samples: number, predicted: number, actual: number) => `本场胜率自估:${samples} 局,平均自估 ${predicted}%,实际 ${actual}%。`,
+  // ── 自我记录近况(跨场档案摘要;只给事实,不是命令) ──
+  selfReviewBlackjack: (hands: number, matched: number, decisions: number, deviation: string | null, estimate: string | null) =>
+    `近况(21点自我记录,最近 ${hands} 手):基本策略一致 ${matched}/${decisions}${deviation ? `;最常偏离 ${deviation}` : ''}${estimate ? `;${estimate}` : ''}。`,
+  selfReviewDeviation: (hand: string, up: string, chosen: string, base: string, code: string, count: number) =>
+    `${hand} 对 ${up} 选${chosen}(表 ${base},${code})×${count}`,
+  selfReviewEstimate: (samples: number, predictedPct: number, actualPct: number) => `胜率自估 ${samples} 次,平均估 ${predictedPct}%,实际 ${actualPct}%`,
+  selfReviewHoldem: (hands: number, wins: number, splits: number, losses: number, net: string, estimate: string | null) =>
+    `近况(德州自我记录,最近 ${hands} 手):赢 ${wins} / 平 ${splits} / 负 ${losses},净 ${net}${estimate ? `;${estimate}` : ''}。`,
+  selfReviewOldMaid: (games: number, wins: number, losses: number, estimate: string | null) =>
+    `近况(抽鬼牌自我记录,最近 ${games} 局):赢 ${wins} / 负 ${losses}${estimate ? `;${estimate}` : ''}。`,
+  selfReviewHanafuda: (rounds: number, wins: number, draws: number, losses: number, estimate: string | null) =>
+    `近况(花札自我记录,最近 ${rounds} 局):赢 ${wins} / 平 ${draws} / 负 ${losses}${estimate ? `;${estimate}` : ''}。`,
+  selfReviewItemb: (rounds: number, wins: number, carries: number, losses: number, estimate: string | null) =>
+    `近况(21点道具版自我记录,最近 ${rounds} 局):赢 ${wins} / 滚存 ${carries} / 负 ${losses}${estimate ? `;${estimate}` : ''}。`,
   rulesNoGameOnTable: '桌上现在没有进行中的游戏。先在面板开局,或带 game 参数(blackjack/oldmaid/holdem/hanafuda)再查。',
   rulesNudgeTail: (game: string) => ` 规则书不在本消息里:这是你本次运行第一次玩${game === 'oldmaid' ? '抽鬼牌' : game === 'holdem' ? '德州扑克' : game === 'itemb' ? '21点道具版' : '花札'}——开局前用 casino_table 的 rules 动作(game:'${game}')取一次完整规则,之后照常玩。`,
   rulesOldMaid: '点「抽鬼牌」开局:整副 52 张洗匀后,先随机藏起一张,谁也不给——它同点的同伴就成了「鬼牌」,藏在牌局里,双方都不知道鬼牌是哪张。剩下的 51 张轮流发完,双方先弃掉手里成对的牌,之后轮流传抽:轮到你时用 `oldmaid_draw` 从{{owner}}手中随机抽一张,抽到的牌与自己手牌同点就立刻成对弃掉;{{owner}}的回合则在面板上点你的一张背面牌抽走——他挑哪个位置、抽走了什么,你都不知道,只会看到自己的手牌少了一张。谁先把手抽空谁赢,最后剩在输家手里的必然是那张同点落单的鬼牌;终局时桌上会亮出开局藏的那张牌,一局的心理战就此揭晓。桌面中间会展示最近弃掉的对子,可以据此推理{{owner}}手里还留着什么、鬼牌落在谁那边;弃牌堆里没出现过的点数才可疑。结束后手牌与弃对留在桌上,下一局重新藏牌、重新发。想记录自己对赢下本局胜率的判断时,可在 oldmaid_draw 带可选的 winRate(0–100);终局会对照实际胜负复盘(赢=100/输=0)并累计本场校准,不影响规则与赔付。',
@@ -639,6 +653,18 @@ const en: ModelText = {
   winRateEstimateMatch: (samples, predicted, actual) => `Win-rate self-estimates this match: ${samples} hand${samples === 1 ? '' : 's'}, average guess ${predicted}%, actual ${actual}%.`,
   winRateEstimateRound: (predicted, actual) => `Win-rate self-estimate: you guessed ${predicted}% for this round, actual ${actual}% (win=100 / draw=50 / loss=0).`,
   winRateEstimateRounds: (samples, predicted, actual) => `Win-rate self-estimates this match: ${samples} round${samples === 1 ? '' : 's'}, average guess ${predicted}%, actual ${actual}%.`,
+  selfReviewBlackjack: (hands, matched, decisions, deviation, estimate) =>
+    `Recent form (blackjack self-record, last ${hands} hand${hands === 1 ? '' : 's'}): basic strategy ${matched}/${decisions}${deviation ? `; most common deviation ${deviation}` : ''}${estimate ? `; ${estimate}` : ''}.`,
+  selfReviewDeviation: (hand, up, chosen, base, code, count) => `${hand} vs ${up} chose ${chosen} (chart ${base}, ${code}) x${count}`,
+  selfReviewEstimate: (samples, predictedPct, actualPct) => `win-rate estimate ${samples} time${samples === 1 ? '' : 's'}, average guess ${predictedPct}%, actual ${actualPct}%`,
+  selfReviewHoldem: (hands, wins, splits, losses, net, estimate) =>
+    `Recent form (Hold'em self-record, last ${hands} hand${hands === 1 ? '' : 's'}): ${wins}W / ${splits}P / ${losses}L, net ${net}${estimate ? `; ${estimate}` : ''}.`,
+  selfReviewOldMaid: (games, wins, losses, estimate) =>
+    `Recent form (Old Maid self-record, last ${games} game${games === 1 ? '' : 's'}): ${wins}W / ${losses}L${estimate ? `; ${estimate}` : ''}.`,
+  selfReviewHanafuda: (rounds, wins, draws, losses, estimate) =>
+    `Recent form (Hanafuda self-record, last ${rounds} round${rounds === 1 ? '' : 's'}): ${wins}W / ${draws}D / ${losses}L${estimate ? `; ${estimate}` : ''}.`,
+  selfReviewItemb: (rounds, wins, carries, losses, estimate) =>
+    `Recent form (Item Blackjack self-record, last ${rounds} round${rounds === 1 ? '' : 's'}): ${wins}W / ${carries} carry / ${losses}L${estimate ? `; ${estimate}` : ''}.`,
   rulesNoGameOnTable: 'No game is on the table right now. Start one on the panel, or pass game=blackjack/oldmaid/holdem/hanafuda.',
   rulesNudgeTail: (game: string) => ` The rulebook is not in this message: first time you play ${game === 'itemb' ? 'Item Blackjack' : game} this session - fetch it once via casino_table action=rules (game:'${game}') before deciding.`,
   rulesOldMaid: "Tap Old Maid to start: a full 52-card deck is shuffled and one card is hidden away before anything else — its rank-mate becomes the \"Old Maid\" lurking in the game, and neither side knows which card it is. The remaining 51 cards are dealt around and both sides discard their pairs first; then you take turns drawing. On your turn use `oldmaid_draw` to take a random card from {{owner}}'s hand — a drawn card pairs with your own by rank and the pair is discarded immediately. On {{owner}}'s turn they click one of your face-down cards on the panel and take it — which position they picked and what it was, you never learn; you only see your hand shrink. Whoever empties their hand first wins; the loser is inevitably left holding that lone rank-mate — the Old Maid. When the hand ends, the hidden card is revealed and the bluffing game is settled. The discards pile shows the latest pairs: use it to reason about what {{owner}} still holds and where the Old Maid sits — only ranks never seen in the discards are suspects. When the hand ends the cards stay on the table until the next deal, which hides a new card and reshuffles. To record your own read on winning this round, pass the optional winRate (0-100) with oldmaid_draw; the end of the hand reviews it against the actual result (win=100/loss=0) and accumulates the match calibration, never changing rules or payouts.",

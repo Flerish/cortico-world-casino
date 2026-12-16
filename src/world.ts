@@ -53,7 +53,23 @@ import {
 } from './hanafuda.ts';
 import { RemoteHanafuda } from './remote-hanafuda.ts';
 import { buildSpectateSnapshot } from './online-spectate.ts';
-import { loadMatches, MATCHES_LIMIT, saveMatches, type MatchRecord } from './matches.ts';
+import { loadMatches, MATCHES_LIMIT, saveMatches, type MatchRecord, type MatchReview } from './matches.ts';
+import {
+  addBlackjackReview,
+  addHanafudaReview,
+  addHoldemReview,
+  addItembReview,
+  addOldMaidReview,
+  loadSelfReview,
+  saveSelfReview,
+  summarizeBlackjackReview,
+  summarizeHanafudaReview,
+  summarizeHoldemReview,
+  summarizeItembReview,
+  summarizeOldMaidReview,
+  type EstimateSummary,
+  type SelfReviewArchive,
+} from './self-review.ts';
 import {
   IB_ACTIONS, ibApplyAction, ibBustChance, ibNewState, ibBuy, ibSkipShop, ibCommitDecision, ibCommitItems,
   ibRaise, ibCall, ibView, ibRaiseCap, ibHandValue, itemName, autoPickGlue,
@@ -368,6 +384,15 @@ export interface OnlineSessionShape {
 type LocalGame = NonNullable<TableState['game']>;
 type ArchiveLedger = Pick<MatchRecord, 'aiChips' | 'playerChips' | 'aiNet' | 'playerNet'>;
 
+/** 归档时把本场累计的策略一致/胜率自估摘要带进 MatchRecord(没有则缺省)。 */
+function matchReviewOf(strategy: MatchReview['strategy'], estimate: MatchReview['estimate']): MatchReview | undefined {
+  if (!strategy && !estimate) return undefined;
+  return {
+    ...(strategy ? { strategy: { ...strategy } } : {}),
+    ...(estimate ? { estimate: { ...estimate } } : {}),
+  };
+}
+
 interface LocalGameLifecycle {
   archiveName: string;
   usesTableSeats?: boolean;
@@ -379,6 +404,7 @@ interface LocalGameLifecycle {
   rounds(state: TableState): number;
   archiveLedger?(state: TableState, startChips: number, ledger: ArchiveLedger): ArchiveLedger;
   archiveScore?(state: TableState): { ai: number; player: number };
+  archiveReview?(state: TableState): MatchReview | undefined;
 }
 
 type LocalGameRegistry = {
@@ -390,6 +416,8 @@ export class CasinoWorld implements World {
   private host: WorldHost | null = null;
   private state: TableState | null = null;
   private matches: MatchRecord[] = [];
+  /** AI 个人牌局档案(跨场);首次使用时从 dataDir 懒加载,写入后立即落盘。 */
+  private selfReviewCache: SelfReviewArchive | null = null;
   private readonly sockets = new Set<WorldStreamSocket>();
   /** 星邮客户端状态对象也是轮询与心跳任务的挂载身份。 */
   private starpost: StarpostState | null = null;
@@ -464,6 +492,7 @@ export class CasinoWorld implements World {
       this.save();
     }
     this.matches = loadMatches(this.opts.dataDir);
+    this.selfReviewCache = loadSelfReview(this.opts.dataDir);
     this.setupStarpost();
     await this.resumeActiveGame();
     if (this.opts.cfg.proactiveInvite && this.state.game === null) {
@@ -1645,6 +1674,7 @@ export class CasinoWorld implements World {
         }
       },
       rounds: ({ blackjack: bj }) => bj ? Math.max(0, bj.round - 1) : 0,
+      archiveReview: ({ blackjack: bj }) => matchReviewOf(bj?.strategyStats, bj?.estimateStats),
     },
     oldmaid: {
       slot: 'oldmaid',
@@ -1656,6 +1686,7 @@ export class CasinoWorld implements World {
       },
       rounds: ({ oldmaid: om }) => om ? om.score.ai + om.score.player : 0,
       archiveScore: ({ oldmaid: om }) => om?.score ?? { ai: 0, player: 0 },
+      archiveReview: ({ oldmaid: om }) => matchReviewOf(undefined, om?.estimateStats),
     },
     holdem: {
       slot: 'holdem',
@@ -1687,6 +1718,7 @@ export class CasinoWorld implements World {
         }
       },
       rounds: ({ holdem: h }) => h ? Math.max(0, h.round - Number(h.phase !== 'idle')) : 0,
+      archiveReview: ({ holdem: h }) => matchReviewOf(undefined, h?.estimateStats),
     },
     hanafuda: {      slot: 'hanafuda',
       archiveName: 'Hanafuda',
@@ -1706,6 +1738,7 @@ export class CasinoWorld implements World {
         }
       },
       rounds: ({ hanafuda: h }) => h ? Math.max(0, h.round - Number(!h.matchOver)) : 0,
+      archiveReview: ({ hanafuda: h }) => matchReviewOf(undefined, h?.estimateStats),
     },
     itemb: {
       slot: 'itemBlackjack',
@@ -1735,6 +1768,7 @@ export class CasinoWorld implements World {
         const playerChips = ib ? ib.player.chips : ledger.playerChips;
         return { aiChips, playerChips, aiNet: aiChips - startChips, playerNet: playerChips - startChips };
       },
+      archiveReview: ({ itemBlackjack: ib }) => matchReviewOf(undefined, ib?.estimateStats),
     },
   };
 
@@ -1780,10 +1814,12 @@ export class CasinoWorld implements World {
     };
     const ledger = entry.archiveLedger?.(state, startChips, tableLedger) ?? tableLedger;
     const score = entry.archiveScore?.(state) ?? { ai: ledger.aiChips, player: ledger.playerChips };
+    const review = entry.archiveReview?.(state);
     const record: MatchRecord & { archiveId: string } = {
       archiveId: globalThis.crypto.randomUUID(),
       at: nowIso(this.opts.timezone), rounds, ...ledger,
       winner: score.ai > score.player ? 'ai' : score.ai < score.player ? 'player' : 'tie',
+      ...(review ? { review } : {}),
     };
     const next = { ...state, gameSeats: { ...state.gameSeats }, pendingMatchArchive: record };
     next[entry.slot] = null;
@@ -1872,6 +1908,8 @@ export class CasinoWorld implements World {
         : `胶水重抽二选一:${choices};用 casino_itemb 的 glue(带 index)选定。`);
     }
     if (view.privateReceipts.length) lines.push(...view.privateReceipts);
+    const reviewLine = this.selfReviewLine(mt, 'itemb');
+    if (reviewLine) lines.push(reviewLine);
     lines.push(view.waitingFor ? mt.itembStatusTurn : mt.itembStatusWait);
     return lines.join('\n');
   }
@@ -1919,6 +1957,13 @@ export class CasinoWorld implements World {
         result.estimate = { predicted, actual };
         estimateNote = `\n${applied.note}`;
       }
+      this.rememberSelfReview((archive) => addItembReview(archive, {
+        at: result.at,
+        round: result.round,
+        winner: result.winner === 'ai' || result.winner === 'player' ? result.winner : 'carry',
+        pot: result.pot,
+        ...(result.estimate ? { estimate: { predicted: result.estimate.predicted, actual: result.estimate.actual } } : {}),
+      }));
     }
     this.save();
     this.broadcast();
@@ -2130,6 +2175,8 @@ export class CasinoWorld implements World {
     if (h.pickOwner === 'ai' && h.pickCards.length === 2) lines.push(mt.hanafudaPickPrompt(...this.hanafudaPickLabels(h)));
     if (h.newYaku.length) lines.push(mt.hanafudaStatusYaku(h.newYaku.join(' · ')));
     lines.push(mt.hanafudaStatusChips(state.ai.chips, state.player.chips));
+    const reviewLine = this.selfReviewLine(mt, 'hanafuda');
+    if (reviewLine) lines.push(reviewLine);
     return lines.join('\n');
   }
 
@@ -2167,6 +2214,8 @@ export class CasinoWorld implements World {
         lines.push(mt.blackjackCoachInsurance);
       }
     }
+    const reviewLine = this.selfReviewLine(mt, 'blackjack');
+    if (reviewLine) lines.push(reviewLine);
     return lines.join('\n');
   }
 
@@ -2177,13 +2226,16 @@ export class CasinoWorld implements World {
       : om.turnOwner === 'ai'
         ? mt.oldMaidTurnYou(om.playerHand.length)
         : mt.oldMaidTurnOwner(om.aiHand.length);
-    return [
+    const lines = [
       `${mt.statusGameOldMaid} ${turnText}`,
       mt.oldMaidYourHand(this.handSummaryOf(om.aiHand), om.aiHand.length),
       mt.oldMaidOwnerHand(om.playerHand.length),
       mt.oldMaidDiscards(om.discards.length, this.handSummaryOf(om.discards.flat())),
       mt.oldMaidScore(om.score.ai, om.score.player),
-    ].join('\n');
+    ];
+    const reviewLine = this.selfReviewLine(mt, 'oldmaid');
+    if (reviewLine) lines.push(reviewLine);
+    return lines.join('\n');
   }
 
   private async toolPlayer(args: Record<string, unknown>): Promise<string> {
@@ -2864,6 +2916,17 @@ export class CasinoWorld implements World {
       estimateNotes = `\n${mt.winRateEstimateHand(applied.handPredicted, applied.handActual)}\n${mt.winRateEstimateMatch(applied.stats.samples, applied.matchPredicted, applied.matchActual)}`;
     }
     recordHand(this.state!, record);
+    // AI 个人牌局档案:只记 AI 当闲家有决策的手(庄家由引擎按死规则打,不算 AI 的决策)。
+    if (playerIsIdler && strategySteps.length) {
+      this.rememberSelfReview((archive) => addBlackjackReview(archive, {
+        at: record.at,
+        delta,
+        decisions: strategySteps.length,
+        matched: strategyMatched,
+        deviations: strategyDeviations.map((step) => ({ kind: step.kind, total: step.total, up: step.up, action: step.action, base: step.base, code: step.code })),
+        estimates: estimateSamples.map((sample) => ({ predicted: sample.predicted, actual: sample.actual })),
+      }));
+    }
     bj.phase = 'betting';
     bj.round++;
     bj.bet = 0;
@@ -3034,6 +3097,60 @@ export class CasinoWorld implements World {
     return { stats: applied.stats, note };
   }
 
+  /** AI 个人牌局档案(跨场):首次使用时懒加载；每次写入立即落盘,文件损坏时按空表处理。 */
+  private selfReviewArchive(): SelfReviewArchive {
+    if (!this.selfReviewCache) this.selfReviewCache = loadSelfReview(this.opts.dataDir);
+    return this.selfReviewCache;
+  }
+
+  private rememberSelfReview(mutate: (archive: SelfReviewArchive) => void): void {
+    const archive = this.selfReviewArchive();
+    mutate(archive);
+    saveSelfReview(this.opts.dataDir, archive);
+  }
+
+  /** 近况行:从跨场自我记录汇总的近期事实(只给数字与最常见偏离,无记录返回空串)。 */
+  private selfReviewLine(mt: ModelText, game: 'blackjack' | 'holdem' | 'oldmaid' | 'hanafuda' | 'itemb'): string {
+    const archive = this.selfReviewArchive();
+    const estimateText = (estimate: EstimateSummary | undefined): string | null =>
+      estimate ? mt.selfReviewEstimate(estimate.samples, estimate.predictedPct, estimate.actualPct) : null;
+    if (game === 'blackjack') {
+      const summary = summarizeBlackjackReview(archive.blackjack);
+      if (!summary) return '';
+      const top = summary.topDeviation;
+      const deviationText = top
+        ? mt.selfReviewDeviation(
+            this.coachHandText(top.kind, top.total),
+            this.coachUpText(top.up),
+            mt.blackjackBaseAction[top.action],
+            mt.blackjackBaseAction[top.base],
+            top.code,
+            top.count,
+          )
+        : null;
+      return mt.selfReviewBlackjack(summary.hands, summary.matched, summary.decisions, deviationText, estimateText(summary.estimate));
+    }
+    if (game === 'holdem') {
+      const summary = summarizeHoldemReview(archive.holdem);
+      if (!summary) return '';
+      const net = `${summary.net >= 0 ? '+' : ''}${summary.net}`;
+      return mt.selfReviewHoldem(summary.hands, summary.wins, summary.splits, summary.losses, net, estimateText(summary.estimate));
+    }
+    if (game === 'oldmaid') {
+      const summary = summarizeOldMaidReview(archive.oldmaid);
+      if (!summary) return '';
+      return mt.selfReviewOldMaid(summary.games, summary.wins, summary.losses, estimateText(summary.estimate));
+    }
+    if (game === 'hanafuda') {
+      const summary = summarizeHanafudaReview(archive.hanafuda);
+      if (!summary) return '';
+      return mt.selfReviewHanafuda(summary.rounds, summary.wins, summary.draws, summary.losses, estimateText(summary.estimate));
+    }
+    const summary = summarizeItembReview(archive.itemb);
+    if (!summary) return '';
+    return mt.selfReviewItemb(summary.rounds, summary.wins, summary.carries, summary.losses, estimateText(summary.estimate));
+  }
+
   /** 21 点引擎胜率参考:现在停牌的赢/平/输概率 + 再要一张爆牌概率(按未见牌算)。 */
   private blackjackOddsLine(bj: BlackjackState): string {
     const hand = bj.hands[bj.activeHand];
@@ -3066,7 +3183,7 @@ export class CasinoWorld implements World {
       source: this.id,
       origin: 'internal',
       senderKey: this.id,
-      text: mt.bettingTurn(this.opts.cfg.minBet, this.opts.cfg.maxBet, this.state!.ai.chips, this.state!.player.chips) + chartNudge,
+      text: [mt.bettingTurn(this.opts.cfg.minBet, this.opts.cfg.maxBet, this.state!.ai.chips, this.state!.player.chips) + chartNudge, this.selfReviewLine(mt, 'blackjack')].filter(Boolean).join('\n'),
     }, { trigger: 'flush' });
   }
 
@@ -3205,6 +3322,11 @@ export class CasinoWorld implements World {
       estimateNote = `\n${applied.note}`;
     }
     recordOldMaid(state, record);
+    this.rememberSelfReview((archive) => addOldMaidReview(archive, {
+      at: record.at,
+      winner: record.winner,
+      ...(record.estimate ? { estimate: { predicted: record.estimate.predicted, actual: record.estimate.actual } } : {}),
+    }));
     // 终局不退场:game 保持 'oldmaid',winner 非 null 即终局态——牌面留在桌上,
     // 面板在桌中央给「再来一局 / 返回主菜单」;winner 非 null 的局不算挂起、不可续局。
     this.save();
@@ -3299,6 +3421,8 @@ export class CasinoWorld implements World {
     lines.push(...this.holdemInsightLines(mt, h.ai.cards, h.community));
     lines.push(h.revealHole && h.ai.cards.length ? mt.holdemOwnerHoleShown(this.cards(h.player.cards)) : h.player.cards.length ? mt.holdemOwnerHoleHidden(h.player.cards.length) : mt.holdemOwnerHoleHidden(2));
     lines.push(mt.holdemStatusChips(state.ai.chips, state.player.chips));
+    const reviewLine = this.selfReviewLine(mt, 'holdem');
+    if (reviewLine) lines.push(reviewLine);
     return lines.join('\n');
   }
 
@@ -3429,6 +3553,8 @@ export class CasinoWorld implements World {
         : range.shortAllIn
           ? mt.holdemTurnNotifyAllinOnly(h.round, phaseName, pot, toCall, range.allInTarget)
           : mt.holdemTurnNotifyRaiseClosed(h.round, phaseName, pot, toCall, cap);
+    // 近况只在翻牌前首次轮到时带一次,避免每次行动都重复同一段自我记录。
+    const reviewLine = h.phase === 'preflop' ? this.selfReviewLine(mt, 'holdem') : '';
     void this.host?.pushEvent({
       type: 'holdem.turn',
       ts: nowIso(this.opts.timezone),
@@ -3436,7 +3562,7 @@ export class CasinoWorld implements World {
       origin: 'internal',
       senderKey: this.id,
       // 牌面直接随事件带出:模型不必先查 casino_table,每步省一次往返。
-      text: `${text}\n${this.holdemOwnBoardLines(mt, h).join('\n')}${this.rulesNudge('holdem')}`,
+      text: `${text}\n${this.holdemOwnBoardLines(mt, h).join('\n')}${reviewLine ? `\n${reviewLine}` : ''}${this.rulesNudge('holdem')}`,
     }, { trigger: 'flush' });
   }
 
@@ -3757,6 +3883,15 @@ export class CasinoWorld implements World {
       estimateNote = `\n${mt.winRateEstimateHand(applied.handPredicted, applied.handActual)}\n${mt.winRateEstimateMatch(applied.stats.samples, applied.matchPredicted, applied.matchActual)}`;
     }
     recordHoldem(state, record);
+    this.rememberSelfReview((archive) => addHoldemReview(archive, {
+      at: record.at,
+      round: record.round,
+      winner: record.winner,
+      by: record.by,
+      pot: record.pot,
+      delta: record.delta,
+      ...(record.estimate ? { estimate: { predicted: record.estimate.predicted, actual: record.estimate.actual } } : {}),
+    }));
     this.save();
     this.broadcast();
     const winnerLabel = winner === 'ai' ? mt.holdemYouWinPot : winner === 'player' ? mt.holdemOwnerWinsPot : mt.holdemSplitPot;
@@ -3895,11 +4030,13 @@ export class CasinoWorld implements World {
       text: (() => {
         const mt = this.mt();
         const h = this.state!.hanafuda!;
+        const reviewLine = this.selfReviewLine(mt, 'hanafuda');
+        const suffix = reviewLine ? `\n${reviewLine}` : '';
         if (h.pickOwner === 'ai' && h.pickCards.length === 2) {
           const reveal = hanafudaVisibleReveal(h);
-          return (reveal ? `${mt.hanafudaRevealed(reveal.round, this.hanafudaCardLabel(reveal.card))}\n` : '') + mt.hanafudaPickPrompt(...this.hanafudaPickLabels(h));
+          return (reveal ? `${mt.hanafudaRevealed(reveal.round, this.hanafudaCardLabel(reveal.card))}\n` : '') + mt.hanafudaPickPrompt(...this.hanafudaPickLabels(h)) + suffix;
         }
-        return mt.hanafudaTurnNotify + this.rulesNudge('hanafuda');
+        return mt.hanafudaTurnNotify + this.rulesNudge('hanafuda') + suffix;
       })(),
     }, { trigger: 'flush' });
   }
@@ -4131,6 +4268,14 @@ export class CasinoWorld implements World {
       estimateNote = `\n${applied.note}`;
     }
     recordHanafuda(state, record);
+    this.rememberSelfReview((archive) => addHanafudaReview(archive, {
+      at: record.at,
+      round: record.round,
+      winner: record.winner,
+      aiScore: record.aiScore,
+      playerScore: record.playerScore,
+      ...(record.estimate ? { estimate: { predicted: record.estimate.predicted, actual: record.estimate.actual } } : {}),
+    }));
     this.hanafudaAdvance(h, who, score, 'stop');
     const winnerLabel = who === 'ai' ? mt.matchYouWin : mt.matchOwnerWins;
     const resultText = mt.hanafudaRoundResult(h.round, winnerLabel, score, h.matchScores.ai, h.matchScores.player, state.ai.chips, state.player.chips) + estimateNote;
@@ -4189,6 +4334,14 @@ export class CasinoWorld implements World {
       estimateNote = `\n${applied.note}`;
     }
     recordHanafuda(state, record);
+    this.rememberSelfReview((archive) => addHanafudaReview(archive, {
+      at: record.at,
+      round: record.round,
+      winner: record.winner,
+      aiScore: record.aiScore,
+      playerScore: record.playerScore,
+      ...(record.estimate ? { estimate: { predicted: record.estimate.predicted, actual: record.estimate.actual } } : {}),
+    }));
     this.hanafudaAdvance(h, 'player', 0, 'draw');
     const line = mt.hanafudaDrawResult(h.round, h.matchOver ? 1 : 0) + estimateNote;
     void this.host?.pushEvent({
@@ -4477,7 +4630,7 @@ export class CasinoWorld implements World {
       source: this.id,
       origin: 'internal',
       senderKey: this.id,
-      text: mt.oldMaidTurnNotify(this.state!.oldmaid!.playerHand.length) + this.rulesNudge('oldmaid'),
+      text: [mt.oldMaidTurnNotify(this.state!.oldmaid!.playerHand.length) + this.rulesNudge('oldmaid'), this.selfReviewLine(mt, 'oldmaid')].filter(Boolean).join('\n'),
     }, { trigger: 'flush' });
   }
 
