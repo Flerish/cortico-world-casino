@@ -243,12 +243,14 @@ export const CASINO_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   {
     name: 'oldmaid_draw',
     description:
-      "Draw one face-down card from the owner's hand in an Old Maid game; only valid when it is your turn to draw. The receipt tells you which card you drew and whether it formed a pair that was discarded.",
+      "Draw one face-down card from the owner's hand in an Old Maid game; only valid when it is your turn to draw. The receipt tells you which card you drew and whether it formed a pair that was discarded. Optionally pass winRate (0-100) with your own estimate of winning this round; the end of the round reviews it against the actual result, and it never changes the rules or payout.",
     tags: ['act'],
     parameters: {
       type: 'object',
       additionalProperties: false,
-      properties: {},
+      properties: {
+        winRate: { type: 'number', description: 'Optional: your own estimate (0-100) of winning this round. Recorded for calibration and shown when the round ends; never affects rules or payout.' },
+      },
     },
   },
   {
@@ -270,7 +272,7 @@ export const CASINO_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   {
     name: 'casino_itemb',
     description:
-      'Act in the 21-point Item game (itemb): the table shows public items, but your choices are sealed until both sides submit. Actions: "status" (read the table), "rules" (full rulebook), "shop" with ids (buy 1-3 of the displayed items; pass with no ids), "discard" (shed one item by index when you hold 3), "decide" with choice=draw/stand/fold, "use" with uses (0-2 items, sealed), "glue" with index (choose one of two redrawn cards), "raise" with amount (or pass), "call" with call=true/false. Wait for turn events; each cycle resolves only after both sides submit.',
+      'Act in the 21-point Item game (itemb): the table shows public items, but your choices are sealed until both sides submit. Actions: "status" (read the table), "rules" (full rulebook), "shop" with ids (buy 1-3 of the displayed items; pass with no ids), "discard" (shed one item by index when you hold 3), "decide" with choice=draw/stand/fold, "use" with uses (0-2 items, sealed), "glue" with index (choose one of two redrawn cards), "raise" with amount (or pass), "call" with call=true/false. Wait for turn events; each cycle resolves only after both sides submit. Optionally pass winRate (0-100) with your own estimate of winning this round; each round settlement reviews it against the actual result, and it never changes the rules or payout.',
     tags: ['act', 'read'],
     parameters: {
       type: 'object',
@@ -283,6 +285,7 @@ export const CASINO_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
         uses: { type: 'array', items: { type: 'object' }, description: 'use: up to 2 item uses, each {item, cardIndex?/ownIndex?/targetIndex?}.' },
         amount: { type: 'number', description: 'raise: the raise amount (10 to twice the base bet), or omit to pass.' },
         call: { type: 'boolean', description: 'call: true to call (short stack auto all-in), false to fold to the raise.' },
+        winRate: { type: 'number', description: 'Optional: your own estimate (0-100) of winning this round. Recorded for calibration and shown at round settlement; never affects rules or payout.' },
       },
       required: ['action'],
     },
@@ -290,7 +293,7 @@ export const CASINO_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   {
     name: 'hanafuda_act',
     description:
-      'Act in a Hanafuda (Koi-Koi) round when it is your turn: play a hand card (index), pick which of two matching field cards to take (index), koikoi to keep playing after forming a yaku, or stop to settle. The receipt echoes the field and your collected yaku.',
+      'Act in a Hanafuda (Koi-Koi) round when it is your turn: play a hand card (index), pick which of two matching field cards to take (index), koikoi to keep playing after forming a yaku, or stop to settle. The receipt echoes the field and your collected yaku. Optionally pass winRate (0-100) with your own estimate of winning this round; each round settlement reviews it against the actual result, and it never changes the rules or payout.',
     tags: ['act'],
     parameters: {
       type: 'object',
@@ -298,6 +301,7 @@ export const CASINO_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       properties: {
         action: { type: 'string', enum: ['play', 'pick', 'koikoi', 'stop'], description: 'The action to take.' },
         index: { type: 'number', description: 'For play: the hand card index. For pick: which field card (0 or 1).' },
+        winRate: { type: 'number', description: 'Optional: your own estimate (0-100) of winning this round. Recorded for calibration and shown at round settlement; never affects rules or payout.' },
       },
       required: ['action'],
     },
@@ -1826,7 +1830,7 @@ export class CasinoWorld implements World {
     if (name === 'casino_bank') return this.toolBank(args);
     if (name === 'casino_starpost') return await this.toolStarpost(args);
     if (name === 'casino_online') return await this.toolOnline(args);
-    if (name === 'oldmaid_draw') return await this.toolOldMaidDraw();
+    if (name === 'oldmaid_draw') return await this.toolOldMaidDraw(args);
     if (name === 'holdem_act') return await this.toolHoldemAct(args);
     if (name === 'hanafuda_act') return await this.toolHanafudaAct(args);
     if (name === 'casino_itemb') return await this.toolItemb(args);
@@ -1888,17 +1892,37 @@ export class CasinoWorld implements World {
   private runItembAction(ib: ItemBlackjackState, side: Parameters<typeof ibApplyAction>[1], action: Parameters<typeof ibApplyAction>[2], args: Record<string, unknown>): string | null {
     const before = ib.lastResult;
     ib.lang = readModelLanguage(this.opts.botDir);
+    const previousEstimate = ib.pendingEstimate;
+    if (side === 'ai' && args.winRate !== undefined) {
+      const parsed = this.readWinRate(args.winRate);
+      if (typeof parsed === 'string') return parsed;
+      ib.pendingEstimate = parsed;
+    }
     const err = ibApplyAction(ib, side, action, args, this.opts.rng ?? Math.random, nowIso(this.opts.timezone));
-    if (!err) this.finishItembAction(ib, before);
+    if (err) ib.pendingEstimate = previousEstimate;
+    else this.finishItembAction(ib, before);
     return err;
   }
 
   private finishItembAction(ib: ItemBlackjackState, before: ItemBlackjackState['lastResult']): void {
+    const mt = this.mt();
+    const result = ib.lastResult;
+    let estimateNote = '';
+    if (result && result !== before) {
+      // 本局结算时消费 AI 最近一次填的胜率自估:赢 1 / 滚存平 0.5 / 输 0。
+      const predicted = ib.pendingEstimate;
+      ib.pendingEstimate = undefined;
+      if (predicted !== undefined) {
+        const actual = result.winner === 'ai' ? 1 : result.winner === 'player' ? 0 : 0.5;
+        const applied = this.applyEstimate(ib.estimateStats, predicted, actual);
+        ib.estimateStats = applied.stats;
+        result.estimate = { predicted, actual };
+        estimateNote = `\n${applied.note}`;
+      }
+    }
     this.save();
     this.broadcast();
-    const result = ib.lastResult;
     if (result && result !== before) {
-      const mt = this.mt();
       // 赢家按座位点名(你 / 主人):道具版的庄闲每局随机,不能当座位代称。
       const lines = [result.winner === 'carry'
         ? mt.itembCarry(result.pot)
@@ -1908,7 +1932,7 @@ export class CasinoWorld implements World {
           : ib.ai.chips <= 0 ? mt.matchOwnerWins : mt.matchYouWin;
         lines.push(mt.itembMatchOver(matchWinner));
       }
-      this.pushItembEvent('itemb.result', lines.join('\n'), 'debounce');
+      this.pushItembEvent('itemb.result', lines.join('\n') + estimateNote, 'debounce');
     }
     this.notifyItembTurn();
   }
@@ -2498,12 +2522,15 @@ export class CasinoWorld implements World {
     }
   }
 
-  private async toolOldMaidDraw(): Promise<string> {
+  private async toolOldMaidDraw(args: Record<string, unknown> = {}): Promise<string> {
     const mt = this.mt();
     const state = this.state!;
     if (state.game !== 'oldmaid' || !state.oldmaid) return mt.noGameYet;
     if (state.oldmaid.winner) return mt.oldMaidOver(mt.oldMaidOverAlready);
     if (state.oldmaid.turnOwner !== 'ai') return mt.oldMaidNotYourTurn;
+    const estimate = this.readWinRate(args.winRate);
+    if (typeof estimate === 'string') return estimate;
+    if (estimate !== undefined) state.oldmaid.pendingEstimate = estimate;
     return await this.aiDrawsCard();
   }
 
@@ -2973,6 +3000,19 @@ export class CasinoWorld implements World {
     return value / 100;
   }
 
+  /** 把一次局/盘胜率自估(0–1)对照实际结果(0–1)累计到 stats,返回新 stats 与两行复盘文本。 */
+  private applyEstimate(
+    stats: { samples: number; predictedSum: number; actualSum: number } | undefined,
+    predicted: number,
+    actual: number,
+  ): { stats: { samples: number; predictedSum: number; actualSum: number }; note: string } {
+    const previous = stats ?? { samples: 0, predictedSum: 0, actualSum: 0 };
+    const next = { samples: previous.samples + 1, predictedSum: previous.predictedSum + predicted, actualSum: previous.actualSum + actual };
+    const mt = this.mt();
+    const note = `${mt.winRateEstimateRound(Math.round(predicted * 100), Math.round(actual * 100))}\n${mt.winRateEstimateRounds(next.samples, Math.round((next.predictedSum / next.samples) * 100), Math.round((next.actualSum / next.samples) * 100))}`;
+    return { stats: next, note };
+  }
+
   /** 21 点引擎胜率参考:现在停牌的赢/平/输概率 + 再要一张爆牌概率(按未见牌算)。 */
   private blackjackOddsLine(bj: BlackjackState): string {
     const hand = bj.hands[bj.activeHand];
@@ -3037,10 +3077,11 @@ export class CasinoWorld implements World {
     state.game = 'oldmaid';
     state.oldmaid = newOldMaidState();
     if (prev) {
-      // 「再来一局」:胜场与局历史延续,只换牌局。
+      // 「再来一局」:胜场、局历史与胜率自估累计延续,只换牌局。
       state.oldmaid.score = prev.score;
       state.oldmaid.history = prev.history;
       state.oldmaid.plays = (prev.plays ?? 0) + 1;
+      state.oldmaid.estimateStats = prev.estimateStats;
     }
     const om = state.oldmaid;
     // 抽鬼牌每局都用整副 52 张(21 点剩下的牌靴不续用,保证恰好凑出一张同点落单的鬼牌)。
@@ -3125,13 +3166,23 @@ export class CasinoWorld implements World {
     const hidden = om.hiddenCard ? formatCard(om.hiddenCard) : '?';
     const loserHand = winner === 'ai' ? om.playerHand : om.aiHand;
     const ghost = loserHand.length === 1 ? formatCard(loserHand[0]!) : '';
+    const predicted = om.pendingEstimate;
+    om.pendingEstimate = undefined;
+    const actual = winner === 'ai' ? 1 : 0;
     const record: OldMaidRecord = {
       at: nowIso(this.opts.timezone),
       draws: 0,
       discardPairs: om.discards.length,
       hidden,
       winner,
+      ...(predicted !== undefined ? { estimate: { predicted, actual } } : {}),
     };
+    let estimateNote = '';
+    if (predicted !== undefined) {
+      const applied = this.applyEstimate(om.estimateStats, predicted, actual);
+      om.estimateStats = applied.stats;
+      estimateNote = `\n${applied.note}`;
+    }
     recordOldMaid(state, record);
     // 终局不退场:game 保持 'oldmaid',winner 非 null 即终局态——牌面留在桌上,
     // 面板在桌中央给「再来一局 / 返回主菜单」;winner 非 null 的局不算挂起、不可续局。
@@ -3145,7 +3196,7 @@ export class CasinoWorld implements World {
       om.score.player,
       hidden,
       ghost,
-    );
+    ) + estimateNote;
     void this.host?.pushEvent({
       type: 'oldmaid.result',
       ts: nowIso(this.opts.timezone),
@@ -3782,6 +3833,7 @@ export class CasinoWorld implements World {
     h.aiKoikoi = false;
     h.playerKoikoi = false;
     h.winner = null;
+    h.pendingEstimate = undefined;
     h.matchOver = false;
     h.finalWinner = null;
     h.pickOwner = null;
@@ -4044,6 +4096,9 @@ export class CasinoWorld implements World {
       state.player.chips += score;
       state.ai.chips -= score;
     }
+    const predicted = h.pendingEstimate;
+    h.pendingEstimate = undefined;
+    const actual = who === 'ai' ? 1 : 0;
     const record: HanafudaRecord = {
       at: nowIso(this.opts.timezone),
       round: h.round,
@@ -4051,19 +4106,27 @@ export class CasinoWorld implements World {
       aiScore: who === 'ai' ? score : 0,
       playerScore: who === 'player' ? score : 0,
       koikoiBy: h.aiKoikoi ? 'ai' : h.playerKoikoi ? 'player' : null,
+      ...(predicted !== undefined ? { estimate: { predicted, actual } } : {}),
     };
+    let estimateNote = '';
+    if (predicted !== undefined) {
+      const applied = this.applyEstimate(h.estimateStats, predicted, actual);
+      h.estimateStats = applied.stats;
+      estimateNote = `\n${applied.note}`;
+    }
     recordHanafuda(state, record);
     this.hanafudaAdvance(h, who, score, 'stop');
     const winnerLabel = who === 'ai' ? mt.matchYouWin : mt.matchOwnerWins;
+    const resultText = mt.hanafudaRoundResult(h.round, winnerLabel, score, h.matchScores.ai, h.matchScores.player, state.ai.chips, state.player.chips) + estimateNote;
     void this.host?.pushEvent({
       type: 'hanafuda.result',
       ts: nowIso(this.opts.timezone),
       source: this.id,
       origin: 'internal',
       senderKey: this.id,
-      text: mt.hanafudaRoundResult(h.round, winnerLabel, score, h.matchScores.ai, h.matchScores.player, state.ai.chips, state.player.chips),
+      text: resultText,
     }, { trigger: 'flush' });
-    return mt.hanafudaRoundResult(h.round, winnerLabel, score, h.matchScores.ai, h.matchScores.player, state.ai.chips, state.player.chips);
+    return resultText;
   }
 
   /** 局后推进:累计文、够局数收束整场,否则下一局(先手轮换)。 */
@@ -4091,6 +4154,9 @@ export class CasinoWorld implements World {
     const state = this.state!;
     const h = state.hanafuda!;
     h.winner = 'draw';
+    const predicted = h.pendingEstimate;
+    h.pendingEstimate = undefined;
+    const actual = 0.5;
     const record: HanafudaRecord = {
       at: nowIso(this.opts.timezone),
       round: h.round,
@@ -4098,10 +4164,17 @@ export class CasinoWorld implements World {
       aiScore: 0,
       playerScore: 0,
       koikoiBy: null,
+      ...(predicted !== undefined ? { estimate: { predicted, actual } } : {}),
     };
+    let estimateNote = '';
+    if (predicted !== undefined) {
+      const applied = this.applyEstimate(h.estimateStats, predicted, actual);
+      h.estimateStats = applied.stats;
+      estimateNote = `\n${applied.note}`;
+    }
     recordHanafuda(state, record);
     this.hanafudaAdvance(h, 'player', 0, 'draw');
-    const line = mt.hanafudaDrawResult(h.round, h.matchOver ? 1 : 0);
+    const line = mt.hanafudaDrawResult(h.round, h.matchOver ? 1 : 0) + estimateNote;
     void this.host?.pushEvent({
       type: 'hanafuda.result',
       ts: nowIso(this.opts.timezone),
@@ -4121,12 +4194,19 @@ export class CasinoWorld implements World {
     const h = state.hanafuda;
     if (h.matchOver) return { ok: false, text: mt.hanafudaMatchOver };
     const action = String(args.action ?? '');
+    // 可选:AI 自估本局胜率(0–100);非法直接拒绝,不改状态。
+    const estimate = actor === 'ai' ? this.readWinRate(args.winRate) : undefined;
+    if (typeof estimate === 'string') return { ok: false, text: estimate };
+    const noteEstimate = (): void => {
+      if (actor === 'ai' && typeof estimate === 'number') h.pendingEstimate = estimate;
+    };
     if (h.pickOwner && action !== 'pick') return { ok: false, text: mt.hanafudaNothingToPick };
     if (action === 'play') {
       if (h.phase !== 'playHand') return { ok: false, text: mt.hanafudaNotYourPhase };
       if (h.turnOwner !== actor) return { ok: false, text: mt.hanafudaNotYourTurn };
       const index = Math.floor(Number(args.index ?? -1));
       if (!Number.isInteger(index)) return { ok: false, text: mt.hanafudaBadIndex(this.hanafudaHandOf(h, actor).length) };
+      noteEstimate();
       return { ok: true, text: this.hanafudaPlayCard(actor, index) };
     }
     if (action === 'pick') {
@@ -4136,14 +4216,17 @@ export class CasinoWorld implements World {
       if (args.cardKey !== undefined && (!h.pickCards[index] || args.cardKey !== hanafudaCardKey(h.pickCards[index]!))) {
         return { ok: false, text: mt.hanafudaNothingToPick };
       }
+      noteEstimate();
       return { ok: true, text: this.hanafudaPick(actor, index) };
     }
     if (action === 'koikoi') {
       if (h.phase !== 'decide' || h.turnOwner !== actor) return { ok: false, text: mt.hanafudaNothingToDecide };
+      noteEstimate();
       return { ok: true, text: this.hanafudaKoikoi(actor) };
     }
     if (action === 'stop') {
       if (h.phase !== 'decide' || h.turnOwner !== actor) return { ok: false, text: mt.hanafudaNothingToDecide };
+      noteEstimate();
       return { ok: true, text: this.hanafudaStop(actor) };
     }
     return { ok: false, text: mt.hanafudaUnknownAct };

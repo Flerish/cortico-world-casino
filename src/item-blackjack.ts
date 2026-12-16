@@ -90,6 +90,8 @@ export interface IBResult {
   playerCards: string[];
   /** 公开道具流水(只写"谁用了什么",不写看到的内容)。 */
   itemLog: string[];
+  /** 本局 AI 的胜率自估(0–1)与实际结果(赢 1 / 滚存平 0.5 / 输 0);没填自估时缺省。 */
+  estimate?: { predicted: number; actual: number };
 }
 
 export type IBPhase = 'shop' | 'decide' | 'item' | 'glue' | 'raise' | 'call' | 'over' | 'matchOver';
@@ -141,6 +143,10 @@ export interface ItemBlackjackState {
   publicLog: string[];
   /** 引擎日志语言(随部署语言;旧存档缺省按中文)。 */
   lang?: IBLang;
+  /** 本局 AI 最近一次填的胜率自估(0–1);没填缺省,结算消费后清空(旧档无此键)。 */
+  pendingEstimate?: number;
+  /** 整场胜率自估累计(旧档无此键,按 0 起算)。 */
+  estimateStats?: { samples: number; predictedSum: number; actualSum: number };
 }
 
 interface IBLogText {

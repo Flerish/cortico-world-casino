@@ -92,6 +92,10 @@ export interface OldMaidState {
   score: { ai: number; player: number };
   /** 「再来一局」的计数(牌动画的 key 用,旧档无此键)。 */
   plays?: number;
+  /** 本局 AI 最近一次填的胜率自估(0–1);没填缺省,终局消费后清空(旧档无此键)。 */
+  pendingEstimate?: number;
+  /** 本场(跨局保留)胜率自估累计(旧档无此键,按 0 起算)。 */
+  estimateStats?: { samples: number; predictedSum: number; actualSum: number };
   history: OldMaidRecord[];
 }
 
@@ -104,6 +108,8 @@ export interface OldMaidRecord {
   /** 开局藏起来的那张牌(终局亮牌)。 */
   hidden: string;
   winner: 'ai' | 'player';
+  /** 本局 AI 的胜率自估(0–1)与实际结果(赢 1 / 输 0);没填自估时缺省。 */
+  estimate?: { predicted: number; actual: number };
 }
 
 /** 德州扑克进行到哪一步。 */
@@ -189,6 +195,8 @@ export interface HanafudaRecord {
   playerScore: number;
   /** 本局谁喊过こいこい(对方收手时触发翻倍)。 */
   koikoiBy: 'ai' | 'player' | null;
+  /** 本局 AI 的胜率自估(0–1)与实际结果(赢 1 / 平 0.5 / 输 0);没填自估时缺省。 */
+  estimate?: { predicted: number; actual: number };
 }
 
 /** 花札(こいこい)对局状态;null = 桌上没有花札对局。 */
@@ -232,6 +240,10 @@ export interface HanafudaState {
   lastReveal?: { card: HanaCard; round: number; side: 'ai' | 'player' };
   /** 成役提示(最近一次役变化的新增役名,面板横幅与回执用)。 */
   newYaku: string[];
+  /** 本局 AI 最近一次填的胜率自估(0–1);没填缺省,结算消费后清空(旧档无此键)。 */
+  pendingEstimate?: number;
+  /** 本场(跨局保留)胜率自估累计(旧档无此键,按 0 起算)。 */
+  estimateStats?: { samples: number; predictedSum: number; actualSum: number };
   history: HanafudaRecord[];
 }
 

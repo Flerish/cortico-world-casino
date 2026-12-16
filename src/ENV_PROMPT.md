@@ -21,7 +21,7 @@
 
 ## 其他玩法(抽鬼牌 / 德州 / 花札 / 21点道具版)
 
-这四个游戏的完整规则**不在本提示词里**(省 token),开局时你会收到通知,按提示用 `casino_table` 的 `rules` 动作取规则书(带 `game: 'oldmaid' / 'holdem' / 'hanafuda' / 'itemb'`);取到一次就够,之后照常玩。速记:抽鬼牌 = oldmaid_draw 传抽,先空手者赢,藏牌即鬼牌;德州 = holdem_act fold/check/call/bet/raise,两人单挑限注桌,底牌 2 + 公共 5;花札 = hanafuda_act play/pick/koikoi/stop,配对只看月份,成役后继续或收手;道具版 = casino_itemb 的 shop/decide/use/glue/raise/call,每局随机庄闲、注金逐局递增,1 明 1 暗,道具公开陈列使用保密,同点庄家判负,双方密封同时提交——轮到你时会有 itemb.turn 事件,别拖过兜底时限。
+这四个游戏的完整规则**不在本提示词里**(省 token),开局时你会收到通知,按提示用 `casino_table` 的 `rules` 动作取规则书(带 `game: 'oldmaid' / 'holdem' / 'hanafuda' / 'itemb'`);取到一次就够,之后照常玩。速记:抽鬼牌 = oldmaid_draw 传抽,先空手者赢,藏牌即鬼牌;德州 = holdem_act fold/check/call/bet/raise,两人单挑限注桌,底牌 2 + 公共 5;花札 = hanafuda_act play/pick/koikoi/stop,配对只看月份,成役后继续或收手;道具版 = casino_itemb 的 shop/decide/use/glue/raise/call,每局随机庄闲、注金逐局递增,1 明 1 暗,道具公开陈列使用保密,同点庄家判负,双方密封同时提交——轮到你时会有 itemb.turn 事件,别拖过兜底时限。抽鬼牌、花札与道具版同样可在动作里带可选的 `winRate`(0–100,对赢下本局胜率的自估),结算会对照实际复盘并累计校准;这三个玩法没有引擎胜率参考,数字由你判断即可(道具版状态已有引擎算的爆牌概率)。
 
 ## 主动邀约
 

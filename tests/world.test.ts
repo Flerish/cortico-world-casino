@@ -415,6 +415,136 @@ describe('Casino World(21 点 + 抽鬼牌)', () => {
     await world.stop();
   });
 
+  it('抽鬼牌:oldmaid_draw 带 winRate 终局复盘自估并写入存档;非法值被拒', async () => {
+    rigTable({
+      game: 'oldmaid',
+      oldmaid: {
+        aiHand: [card(9, 1)],
+        playerHand: [card(9, 0), card(11, 2)],
+        discards: [],
+        hiddenCard: card(5, 3),
+        turnOwner: 'player',
+        winner: null,
+        score: { ai: 0, player: 0 },
+        history: [],
+      },
+    });
+    const world = worldWith(zeroRng);
+    await world.start(new FakeHost());
+    const state = (world as unknown as { state: TableState }).state;
+    state.oldmaid!.turnOwner = 'ai';
+    // 非法 winRate 拒绝,不抽牌不改状态
+    expect(await tool(world, 'oldmaid_draw', { winRate: 150 })).toContain('winRate 要填 0 到 100');
+    expect(state.oldmaid!.aiHand).toHaveLength(1);
+    expect(state.oldmaid!.turnOwner).toBe('ai');
+    // zeroRng:AI 抽玩家第一张 ♠9,与手中 ♥9 成对弃掉 → AI 空手赢下本局
+    const receipt = await tool(world, 'oldmaid_draw', { winRate: 70 });
+    expect(receipt).toContain('胜率自估:本局估 70%,实际 100%');
+    expect(receipt).toContain('本场胜率自估:1 局,平均自估 70%,实际 100%');
+    const om = state.oldmaid!;
+    expect(om.winner).toBe('ai');
+    expect(om.history[0]!.estimate).toEqual({ predicted: 0.7, actual: 1 });
+    expect(om.estimateStats).toEqual({ samples: 1, predictedSum: 0.7, actualSum: 1 });
+    expect(om.pendingEstimate).toBeUndefined();
+    await world.stop();
+  });
+
+  it('抽鬼牌:AI 抽空对方手牌记实际 0%;未填 winRate 不产生自估记录', async () => {
+    rigTable({
+      game: 'oldmaid',
+      oldmaid: {
+        aiHand: [card(7, 0)],
+        playerHand: [card(9, 0)],
+        discards: [],
+        hiddenCard: card(5, 3),
+        turnOwner: 'player',
+        winner: null,
+        score: { ai: 0, player: 0 },
+        history: [],
+      },
+    });
+    const world = worldWith(zeroRng);
+    await world.start(new FakeHost());
+    const state = (world as unknown as { state: TableState }).state;
+    state.oldmaid!.turnOwner = 'ai';
+    const receipt = await tool(world, 'oldmaid_draw', { winRate: 30 });
+    expect(receipt).toContain('胜率自估:本局估 30%,实际 0%');
+    const om = state.oldmaid!;
+    expect(om.winner).toBe('player');
+    expect(om.history[0]!.estimate).toEqual({ predicted: 0.3, actual: 0 });
+    expect(om.estimateStats).toEqual({ samples: 1, predictedSum: 0.3, actualSum: 0 });
+    await world.stop();
+  });
+
+  it('花札:hanafuda_act 可带 winRate,最近一次自估沿用至本局结算', async () => {
+    const world = worldWith(() => 0.37);
+    await world.start(new FakeHost());
+    await act(world, 'newgame', { game: 'hanafuda' });
+    const h = (world as unknown as { state: TableState }).state.hanafuda!;
+    // 先做一次普通出牌(不成役、不结算),带 winRate 60 → 记为待结算自估
+    h.phase = 'playHand';
+    h.turnOwner = 'ai';
+    h.pickOwner = null;
+    h.aiHand = [{ rank: 2, suit: 2, id: 0 }];
+    h.playerHand = [{ rank: 5, suit: 2, id: 0 }];
+    h.field = [{ rank: 2, suit: 2, id: 1 }];
+    h.deck = [];
+    await tool(world, 'hanafuda_act', { action: 'play', index: 0, winRate: 60 });
+    expect(h.pendingEstimate).toBe(0.6);
+    // 改成 AI 已成赤短、轮到收手:非法 winRate 拒绝且不结算;不带 winRate 收手沿用 60%
+    h.phase = 'decide';
+    h.turnOwner = 'ai';
+    h.round = 1;
+    h.aiHand = [];
+    h.playerHand = [];
+    h.field = [];
+    h.deck = [];
+    h.aiCollect = { light: [], tane: [], tan: [{ rank: 1, suit: 3, id: 0 }, { rank: 2, suit: 3, id: 0 }, { rank: 3, suit: 3, id: 0 }], kasu: [] };
+    h.playerCollect = { light: [], tane: [], tan: [], kasu: [] };
+    h.aiScore = 5;
+    h.playerScore = 0;
+    h.turnStartScore = 0;
+    h.aiKoikoi = false;
+    h.playerKoikoi = false;
+    h.newYaku = ['赤短 5文'];
+    expect(await tool(world, 'hanafuda_act', { action: 'stop', winRate: 150 })).toContain('winRate 要填 0 到 100');
+    expect(h.winner).toBeNull();
+    const text = await tool(world, 'hanafuda_act', { action: 'stop' });
+    expect(text).toContain('胜率自估:本局估 60%,实际 100%');
+    expect(text).toContain('本场胜率自估:1 局,平均自估 60%,实际 100%');
+    expect(h.history[0]).toMatchObject({ winner: 'ai', aiScore: 5, estimate: { predicted: 0.6, actual: 1 } });
+    expect(h.estimateStats).toEqual({ samples: 1, predictedSum: 0.6, actualSum: 1 });
+    expect(h.pendingEstimate).toBeUndefined();
+    await world.stop();
+  });
+
+  it('道具版:casino_itemb 可带 winRate,结算复盘自估并累计;非法值被拒', async () => {
+    const world = worldWith(zeroRng);
+    const host = new FakeHost();
+    await world.start(host);
+    try {
+      await act(world, 'newgame', { game: 'itemb' });
+      const state = (world as unknown as { state: TableState }).state;
+      // zeroRng 开局 AI 坐庄;改成主人坐庄、AI 做闲家,主人弃牌后 AI 赢下本局。
+      state.itemBlackjack!.banker = 'player';
+      await act(world, 'ib-decide', { choice: 'fold' });
+      // 非法 winRate 拒绝:不提交决策、不结算
+      expect(await tool(world, 'casino_itemb', { action: 'decide', choice: 'stand', winRate: 120 })).toContain('winRate 要填 0 到 100');
+      expect(state.itemBlackjack!.lastResult).toBeNull();
+      await tool(world, 'casino_itemb', { action: 'decide', choice: 'stand', winRate: 65 });
+      const ib = state.itemBlackjack!;
+      const resultEvent = host.events.filter((event) => event.type === 'itemb.result').at(-1)!;
+      expect(resultEvent.text).toContain('胜率自估:本局估 65%,实际 100%');
+      expect(resultEvent.text).toContain('本场胜率自估:1 局,平均自估 65%,实际 100%');
+      expect(ib.lastResult!.winner).toBe('ai');
+      expect(ib.history[0]!.estimate).toEqual({ predicted: 0.65, actual: 1 });
+      expect(ib.estimateStats).toEqual({ samples: 1, predictedSum: 0.65, actualSum: 1 });
+      expect(ib.pendingEstimate).toBeUndefined();
+    } finally {
+      await world.stop();
+    }
+  });
+
   it('21 点:自然黑杰克立即 1.5 倍结算', async () => {
     rigTable({ shoe: [card(1, 0), card(13, 1), card(5, 2), card(9, 3)] });
     const world = worldWith(zeroRng);
