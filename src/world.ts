@@ -2859,16 +2859,9 @@ export class CasinoWorld implements World {
     }
     let estimateNotes = '';
     if (estimateSamples.length) {
-      const predictedSum = estimateSamples.reduce((sum, sample) => sum + sample.predicted, 0);
-      const actualSum = estimateSamples.reduce((sum, sample) => sum + sample.actual, 0);
-      const previous = bj.estimateStats ?? { samples: 0, predictedSum: 0, actualSum: 0 };
-      bj.estimateStats = {
-        samples: previous.samples + estimateSamples.length,
-        predictedSum: previous.predictedSum + predictedSum,
-        actualSum: previous.actualSum + actualSum,
-      };
-      const stats = bj.estimateStats;
-      estimateNotes = `\n${mt.winRateEstimateHand(Math.round((predictedSum / estimateSamples.length) * 100), Math.round((actualSum / estimateSamples.length) * 100))}\n${mt.winRateEstimateMatch(stats.samples, Math.round((stats.predictedSum / stats.samples) * 100), Math.round((stats.actualSum / stats.samples) * 100))}`;
+      const applied = this.accumulateEstimates(bj.estimateStats, estimateSamples);
+      bj.estimateStats = applied.stats;
+      estimateNotes = `\n${mt.winRateEstimateHand(applied.handPredicted, applied.handActual)}\n${mt.winRateEstimateMatch(applied.stats.samples, applied.matchPredicted, applied.matchActual)}`;
     }
     recordHand(this.state!, record);
     bj.phase = 'betting';
@@ -3000,17 +2993,45 @@ export class CasinoWorld implements World {
     return value / 100;
   }
 
-  /** 把一次局/盘胜率自估(0–1)对照实际结果(0–1)累计到 stats,返回新 stats 与两行复盘文本。 */
+  /** 把若干次胜率自估(0–1)与实际结果(0–1)累计到 stats;返回新 stats 与本手/本场四舍五入百分比。 */
+  private accumulateEstimates(
+    stats: { samples: number; predictedSum: number; actualSum: number } | undefined,
+    samples: ReadonlyArray<{ predicted: number; actual: number }>,
+  ): {
+    stats: { samples: number; predictedSum: number; actualSum: number };
+    handPredicted: number;
+    handActual: number;
+    matchPredicted: number;
+    matchActual: number;
+  } {
+    const previous = stats ?? { samples: 0, predictedSum: 0, actualSum: 0 };
+    const predictedSum = samples.reduce((sum, sample) => sum + sample.predicted, 0);
+    const actualSum = samples.reduce((sum, sample) => sum + sample.actual, 0);
+    const next = {
+      samples: previous.samples + samples.length,
+      predictedSum: previous.predictedSum + predictedSum,
+      actualSum: previous.actualSum + actualSum,
+    };
+    const percent = (value: number): number => Math.round(value * 100);
+    return {
+      stats: next,
+      handPredicted: percent(predictedSum / samples.length),
+      handActual: percent(actualSum / samples.length),
+      matchPredicted: percent(next.predictedSum / next.samples),
+      matchActual: percent(next.actualSum / next.samples),
+    };
+  }
+
+  /** 局制玩法(抽鬼牌/花札/道具版)的一次自估对照实际:累计并返回两行复盘文本。 */
   private applyEstimate(
     stats: { samples: number; predictedSum: number; actualSum: number } | undefined,
     predicted: number,
     actual: number,
   ): { stats: { samples: number; predictedSum: number; actualSum: number }; note: string } {
-    const previous = stats ?? { samples: 0, predictedSum: 0, actualSum: 0 };
-    const next = { samples: previous.samples + 1, predictedSum: previous.predictedSum + predicted, actualSum: previous.actualSum + actual };
+    const applied = this.accumulateEstimates(stats, [{ predicted, actual }]);
     const mt = this.mt();
-    const note = `${mt.winRateEstimateRound(Math.round(predicted * 100), Math.round(actual * 100))}\n${mt.winRateEstimateRounds(next.samples, Math.round((next.predictedSum / next.samples) * 100), Math.round((next.actualSum / next.samples) * 100))}`;
-    return { stats: next, note };
+    const note = `${mt.winRateEstimateRound(applied.handPredicted, applied.handActual)}\n${mt.winRateEstimateRounds(applied.stats.samples, applied.matchPredicted, applied.matchActual)}`;
+    return { stats: applied.stats, note };
   }
 
   /** 21 点引擎胜率参考:现在停牌的赢/平/输概率 + 再要一张爆牌概率(按未见牌算)。 */
@@ -3731,14 +3752,9 @@ export class CasinoWorld implements World {
     };
     let estimateNote = '';
     if (estimateSample !== undefined) {
-      const previous = h.estimateStats ?? { samples: 0, predictedSum: 0, actualSum: 0 };
-      h.estimateStats = {
-        samples: previous.samples + 1,
-        predictedSum: previous.predictedSum + estimateSample,
-        actualSum: previous.actualSum + actualEstimate,
-      };
-      const stats = h.estimateStats;
-      estimateNote = `\n${mt.winRateEstimateHand(Math.round(estimateSample * 100), Math.round(actualEstimate * 100))}\n${mt.winRateEstimateMatch(stats.samples, Math.round((stats.predictedSum / stats.samples) * 100), Math.round((stats.actualSum / stats.samples) * 100))}`;
+      const applied = this.accumulateEstimates(h.estimateStats, [{ predicted: estimateSample, actual: actualEstimate }]);
+      h.estimateStats = applied.stats;
+      estimateNote = `\n${mt.winRateEstimateHand(applied.handPredicted, applied.handActual)}\n${mt.winRateEstimateMatch(applied.stats.samples, applied.matchPredicted, applied.matchActual)}`;
     }
     recordHoldem(state, record);
     this.save();
