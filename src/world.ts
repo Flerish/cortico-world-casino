@@ -60,6 +60,8 @@ import {
   type ItemBlackjackState, type ItemId,
 } from './item-blackjack.ts';
 import { holdemInsight } from './holdem-insight.ts';
+import { holdemEquity } from './holdem-equity.ts';
+import { blackjackOdds } from './blackjack-odds.ts';
 import { BLACKJACK_CHART_H17, BLACKJACK_CHART_S17 } from './blackjack-chart.ts';
 import { chartAdvice, type BasicAction, type HandKind, type StrategyAdvice, type StrategyStep } from './blackjack-coach.ts';
 import {
@@ -174,7 +176,7 @@ export const CASINO_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   {
     name: 'casino_player',
     description:
-      'Act as the player in a blackjack hand; only valid while a blackjack hand is on the table and you are the player. Actions: "bet", "hit", "stand", "double", "split", "insurance", "surrender".',
+      'Act as the player in a blackjack hand; only valid while a blackjack hand is on the table and you are the player. Actions: "bet", "hit", "stand", "double", "split", "insurance", "surrender". On hit/stand/double/split/surrender the receipt carries a basic-strategy reference and win-rate reference line; optionally pass winRate (0-100) with your own estimate of winning this hand — it is recorded and reviewed at settlement, and never changes the rules or payout.',
     tags: ['act'],
     parameters: {
       type: 'object',
@@ -182,6 +184,7 @@ export const CASINO_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       properties: {
         action: { type: 'string', enum: ['bet', 'hit', 'stand', 'double', 'split', 'insurance', 'surrender'], description: 'The action to take.' },
         amount: { type: 'number', description: 'Stake for "bet" or "insurance".' },
+        winRate: { type: 'number', description: 'Optional: your own estimate (0-100) of winning this hand. Recorded for calibration and shown at settlement; never affects rules or payout.' },
       },
       required: ['action'],
     },
@@ -251,7 +254,7 @@ export const CASINO_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   {
     name: 'holdem_act',
     description:
-      "Act in a Texas Hold'em hand when it is your turn: fold, check, call, bet or raise. For bet, amount is the stake; for raise, amount is the street total to raise to. The receipt echoes the board and the pot.",
+      'Act in a Texas Hold\'em hand when it is your turn: fold, check, call, bet or raise. For bet, amount is the stake; for raise, amount is the street total to raise to. The receipt echoes the board and the pot. Optionally pass winRate (0-100) with your own estimate of winning this hand; it is recorded and reviewed at settlement for calibration, and never changes the rules or the payout.',
     tags: ['act'],
     parameters: {
       type: 'object',
@@ -259,6 +262,7 @@ export const CASINO_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       properties: {
         action: { type: 'string', enum: ['fold', 'check', 'call', 'bet', 'raise'], description: 'The action to take.' },
         amount: { type: 'number', description: 'For bet: the stake. For raise: the street total to raise to.' },
+        winRate: { type: 'number', description: 'Optional: your own estimate (0-100) of winning this hand (the pot). Recorded for calibration and shown at settlement; never affects rules or payout.' },
       },
       required: ['action'],
     },
@@ -2133,6 +2137,8 @@ export class CasinoWorld implements World {
       if (bj.phase === 'playerActing') {
         const coach = this.blackjackCoachLine(bj);
         if (coach) lines.push(coach);
+        const oddsNote = this.blackjackOddsLine(bj);
+        if (oddsNote) lines.push(oddsNote);
       } else if (bj.phase === 'insurance') {
         lines.push(mt.blackjackCoachInsurance);
       }
@@ -2508,6 +2514,9 @@ export class CasinoWorld implements World {
     const mt = this.mt();
     const bj = this.state!.blackjack!;
     const action = String(args.action ?? '');
+    // 可选:AI 自估胜率(0–100 百分比)→ 0–1 概率;非法直接拒绝,不改任何状态。
+    const winRate = this.readWinRate(args.winRate);
+    if (typeof winRate === 'string') return { ok: false, text: winRate };
     if (action === 'bet') {
       if (bj.phase !== 'betting') return { ok: false, text: mt.handAlreadyOpen };
       const amount = this.readBet(args.amount);
@@ -2540,7 +2549,7 @@ export class CasinoWorld implements World {
     }
     const hand = bj.hands[bj.activeHand]!;
     if (action === 'hit') {
-      this.recordStrategyStep(bj, hand, 'hit');
+      this.recordStrategyStep(bj, hand, 'hit', winRate);
       hand.cards.push(this.draw());
       if (handValue(hand.cards).total > 21) hand.stood = true;
       const value = handValue(hand.cards);
@@ -2548,7 +2557,7 @@ export class CasinoWorld implements World {
       return await this.advanceOrPlay(hand);
     }
     if (action === 'stand') {
-      this.recordStrategyStep(bj, hand, 'stand');
+      this.recordStrategyStep(bj, hand, 'stand', winRate);
       hand.stood = true;
       this.notifyAction(mt.ownerStands(handValue(hand.cards).total, this.cards(hand.cards)));
       return await this.advanceOrPlay(hand);
@@ -2560,7 +2569,7 @@ export class CasinoWorld implements World {
       if (error === 'double-two-cards-only') return { ok: false, text: mt.doubleTwoCardsOnly };
       if (error === 'double-over-max') return { ok: false, text: mt.doubledOverMax(this.opts.cfg.maxBet) };
       if (error === 'double-over-balance') return { ok: false, text: mt.doubledOverBalance(hand.bet * 2 + otherBets, idlerChips) };
-      this.recordStrategyStep(bj, hand, 'double');
+      this.recordStrategyStep(bj, hand, 'double', winRate);
       hand.bet *= 2;
       hand.doubled = true;
       hand.cards.push(this.draw());
@@ -2576,7 +2585,7 @@ export class CasinoWorld implements World {
       if (error === 'split-two-cards-only') return { ok: false, text: mt.splitTwoCardsOnly };
       if (error === 'split-same-rank') return { ok: false, text: mt.splitSameRank };
       if (error === 'split-over-limits') return { ok: false, text: mt.splitOverLimits(hand.bet * 2, idlerChips) };
-      this.recordStrategyStep(bj, hand, 'split');
+      this.recordStrategyStep(bj, hand, 'split', winRate);
       const card0 = hand.cards[0]!;
       const card1 = hand.cards[1]!;
       const isAce = card0.rank === 1;
@@ -2604,7 +2613,7 @@ export class CasinoWorld implements World {
     if (action === 'surrender') {
       const error = blackjackActionError({ action, cards: hand.cards, bet: hand.bet, handCount: bj.hands.length, fromSplit: hand.fromSplit, maxBet: this.opts.cfg.maxBet, availableChips: 0 });
       if (error === 'surrender-fresh-only') return { ok: false, text: mt.surrenderFreshOnly };
-      this.recordStrategyStep(bj, hand, 'surrender');
+      this.recordStrategyStep(bj, hand, 'surrender', winRate);
       hand.outcome = 'surrender';
       hand.stood = true;
       this.notifyAction(mt.ownerSurrendered);
@@ -2783,6 +2792,20 @@ export class CasinoWorld implements World {
     const strategySteps = playerIsIdler ? bj.hands.flatMap((hand) => hand.steps ?? []) : [];
     const strategyMatched = strategySteps.filter((step) => step.action === step.base).length;
     const strategyDeviations = strategySteps.filter((step) => step.action !== step.base);
+    // 胜率自估:每手牌取最后一步填过的自估,对照该手最终结果(赢 1 / 平 0.5 / 输 0)。
+    const estimateSamples: Array<{ predicted: number; actual: number }> = [];
+    if (playerIsIdler) {
+      for (const hand of bj.hands) {
+        const steps = hand.steps ?? [];
+        for (let i = steps.length - 1; i >= 0; i--) {
+          const predicted = steps[i]!.estimate;
+          if (predicted === undefined) continue;
+          const actual = hand.outcome === 'win' || hand.outcome === 'blackjack' ? 1 : hand.outcome === 'push' ? 0.5 : 0;
+          estimateSamples.push({ predicted, actual });
+          break;
+        }
+      }
+    }
     const record: HandRecord = {
       dealer: bj.aiRole === 'dealer' ? 'ai' : 'player',
       round: bj.round,
@@ -2796,6 +2819,7 @@ export class CasinoWorld implements World {
       at: nowIso(this.opts.timezone),
       ...(strategySteps.length ? { strategy: { decisions: strategySteps.length, matched: strategyMatched } } : {}),
       ...(strategyDeviations.length ? { deviations: strategyDeviations } : {}),
+      ...(estimateSamples.length ? { estimates: estimateSamples } : {}),
     };
     let strategyNotes = '';
     if (strategySteps.length) {
@@ -2805,6 +2829,19 @@ export class CasinoWorld implements World {
         mt.blackjackCoachDeviation(this.coachHandText(step.kind, step.total), this.coachUpText(step.up), mt.blackjackBaseAction[step.action], mt.blackjackBaseAction[step.base], step.code),
       );
       strategyNotes = `\n${mt.blackjackCoachHandSummary(strategyMatched, strategySteps.length, deviationItems)}\n${mt.blackjackCoachMatchSummary(bj.strategyStats.matched, bj.strategyStats.decisions)}`;
+    }
+    let estimateNotes = '';
+    if (estimateSamples.length) {
+      const predictedSum = estimateSamples.reduce((sum, sample) => sum + sample.predicted, 0);
+      const actualSum = estimateSamples.reduce((sum, sample) => sum + sample.actual, 0);
+      const previous = bj.estimateStats ?? { samples: 0, predictedSum: 0, actualSum: 0 };
+      bj.estimateStats = {
+        samples: previous.samples + estimateSamples.length,
+        predictedSum: previous.predictedSum + predictedSum,
+        actualSum: previous.actualSum + actualSum,
+      };
+      const stats = bj.estimateStats;
+      estimateNotes = `\n${mt.winRateEstimateHand(Math.round((predictedSum / estimateSamples.length) * 100), Math.round((actualSum / estimateSamples.length) * 100))}\n${mt.winRateEstimateMatch(stats.samples, Math.round((stats.predictedSum / stats.samples) * 100), Math.round((stats.actualSum / stats.samples) * 100))}`;
     }
     recordHand(this.state!, record);
     bj.phase = 'betting';
@@ -2829,7 +2866,7 @@ export class CasinoWorld implements World {
     );
     // 每手结算都推事件(flush):AI 坐庄时这是叫它开口的铃;AI 当闲家时回执里已有同一份
     // 结算,事件让它有机会收尾——重复口径由环境提示词管住。
-    const fullLine = line + strategyNotes;
+    const fullLine = line + strategyNotes + estimateNotes;
     void this.host?.pushEvent({
       type: 'casino.result',
       ts: nowIso(this.opts.timezone),
@@ -2856,12 +2893,14 @@ export class CasinoWorld implements World {
     const coachNote = aiIsIdler
       ? bj.phase === 'playerActing' ? this.blackjackCoachLine(bj) : bj.phase === 'insurance' ? mt.blackjackCoachInsurance : ''
       : '';
+    const oddsNote = aiIsIdler && bj.phase === 'playerActing' ? this.blackjackOddsLine(bj) : '';
     return [
       aiIsIdler ? mt.handInProgress : mt.ownersHandInProgress,
       ...hands,
       `${mt.statusDealerUpcard(formatCard(bj.dealerCards[0] ?? { rank: 0, suit: 0 }))} ${mt.statusBet(bj.bet)} ${mt.holeHiddenNote} ${mt.bankStatusOwn(ownChips)}`,
       insuranceNote,
       coachNote,
+      oddsNote,
       aiIsIdler ? mt.playerNextHint : '',
     ].filter(Boolean).join('\n');
   }
@@ -2909,13 +2948,46 @@ export class CasinoWorld implements World {
     return mt.blackjackCoachLine(this.coachHandText(advice.kind, advice.total), this.coachUpText(advice.up), mt.blackjackBaseAction[advice.action], advice.code);
   }
 
-  /** AI 当闲家时记下这一步决策与基准(用于结算复盘);主人/AI 坐庄时不记。 */
-  private recordStrategyStep(bj: BlackjackState, hand: IdlerHand, action: BasicAction): void {
+  /** AI 当闲家时记下这一步决策与基准(用于结算复盘);主人/AI 坐庄时不记。estimate 是 0–1 自估胜率。 */
+  private recordStrategyStep(bj: BlackjackState, hand: IdlerHand, action: BasicAction, estimate?: number): void {
     if (bj.aiRole !== 'player') return;
     const advice = this.blackjackAdvice(bj, hand);
     if (!advice) return;
-    const step: StrategyStep = { action, base: advice.action, code: advice.code, kind: advice.kind, total: advice.total, up: advice.up };
+    const step: StrategyStep = {
+      action,
+      base: advice.action,
+      code: advice.code,
+      kind: advice.kind,
+      total: advice.total,
+      up: advice.up,
+      ...(estimate !== undefined ? { estimate } : {}),
+    };
     (hand.steps ??= []).push(step);
+  }
+
+  /** 解析可选 winRate(0–100 的 AI 自估胜率百分比):缺省 undefined,非法返回文案,合法转成 0–1 概率。 */
+  private readWinRate(raw: unknown): number | string | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    const value = typeof raw === 'number' ? raw : NaN;
+    if (!Number.isFinite(value) || value < 0 || value > 100) return this.mt().invalidWinRate;
+    return value / 100;
+  }
+
+  /** 21 点引擎胜率参考:现在停牌的赢/平/输概率 + 再要一张爆牌概率(按未见牌算)。 */
+  private blackjackOddsLine(bj: BlackjackState): string {
+    const hand = bj.hands[bj.activeHand];
+    const up = bj.dealerCards[0];
+    if (!hand || hand.stood || !up) return '';
+    const visible = [...bj.hands.flatMap((h) => h.cards), up];
+    const odds = blackjackOdds({ playerCards: hand.cards, visibleCards: visible, dealerUpcardRank: up.rank, hitsSoft17: this.opts.cfg.dealerHitsSoft17 });
+    if (!odds) return '';
+    const mt = this.mt();
+    return mt.blackjackOddsLine(
+      Math.round(odds.standWin * 100),
+      Math.round(odds.standPush * 100),
+      Math.round(odds.standLose * 100),
+      Math.round(odds.bustNext * 100),
+    );
   }
 
   /** 轮到 AI(闲家):下注或保险决定,推 flush 事件。本次挂载第一次下注时顺带提一句基本策略表在哪。 */
@@ -3167,6 +3239,9 @@ export class CasinoWorld implements World {
     if (insight.flushDraw) lines.push(mt.holdemInsightFlushDraw(insight.flushDraw.outs));
     if (insight.straightDraw) lines.push(mt.holdemInsightStraightDraw(insight.straightDraw.open, insight.straightDraw.outs));
     if (insight.preflop) lines.push(mt.holdemInsightPreflop(insight.preflop.pair, insight.preflop.suited));
+    // 翻牌后附摊牌胜率参考(对手按随机两张未见牌估算);翻牌前不计算。
+    const equity = holdemEquity(hole, board);
+    if (equity) lines.push(mt.holdemEquityLine(Math.round(equity.equity * 100), Math.round(equity.tie * 100)));
     return lines;
   }
 
@@ -3208,6 +3283,7 @@ export class CasinoWorld implements World {
     h.currentBet = 0;
     h.minRaise = bb;
     h.toAct = null;
+    h.pendingEstimate = undefined;
     // 德州每手都用整副新牌:中途换靴会出现重复牌,绝不复用上一手的牌靴(测试 rig 走预写路径)。
     if (!(state.drawn === 0 && state.shoe.length === 52 && h.round === 1)) {
       state.shoe = shuffled(freshDeck(), this.opts.rng ?? Math.random);
@@ -3313,6 +3389,11 @@ export class CasinoWorld implements World {
     if (h.phase === 'idle') return { ok: false, text: mt.holdemDealFirst };
     if (h.phase === 'runout') return { ok: false, text: mt.holdemDealing };
     if (h.toAct !== actor) return { ok: false, text: actor === 'ai' ? mt.holdemNotYourTurn : mt.holdemNotYourTurnOwner };
+    const estimate = this.readWinRate(args.winRate);
+    if (typeof estimate === 'string') return { ok: false, text: estimate };
+    const noteEstimate = (): void => {
+      if (actor === 'ai' && estimate !== undefined) h.pendingEstimate = estimate;
+    };
     const other: 'ai' | 'player' = actor === 'ai' ? 'player' : 'ai';
     const seat = actor === 'ai' ? h.ai : h.player;
     const otherSeat = other === 'ai' ? h.ai : h.player;
@@ -3349,6 +3430,7 @@ export class CasinoWorld implements World {
     };
 
     if (action === 'fold') {
+      noteEstimate();
       seat.folded = true;
       const line = await this.holdemSettle(other, 'fold', '', '');
       if (actor === 'player') this.notifyHoldemAction(mt.holdemActionFold(ownerLabel));
@@ -3359,11 +3441,13 @@ export class CasinoWorld implements World {
     }
     if (action === 'check') {
       if (toCall > 0) return { ok: false, text: mt.holdemCannotCheck };
+      noteEstimate();
       const suffix = await this.holdemAdvance(actor);
       return { ok: true, text: this.holdemReceipt(actor, actText(false, suffix)) };
     }
     if (action === 'call') {
       if (toCall <= 0) return { ok: false, text: mt.holdemNothingToCall };
+      noteEstimate();
       const pay = Math.min(toCall, avail);
       const allin = commit(pay);
       const suffix = await this.holdemAdvance(actor);
@@ -3380,6 +3464,7 @@ export class CasinoWorld implements World {
         if (wagerError === 'too-small') return { ok: false, text: mt.holdemBetTooSmall(range.minTo) };
         if (wagerError === 'over-cap') return { ok: false, text: mt.holdemBetOverCap(cap) };
         if (wagerError === 'over-balance') return { ok: false, text: mt.holdemBetOverBalance(avail) };
+        noteEstimate();
         const allin = commit(amount);
         h.currentBet = seat.street;
         h.minRaise = Math.max(bb, amount);
@@ -3399,6 +3484,7 @@ export class CasinoWorld implements World {
         // 常规最小加注超过单街封顶时,本街已无法常规加注(只剩跟注/弃牌/不足额全押),如实告知。
         return { ok: false, text: minTo > cap ? mt.holdemRaiseCapClosed(cap) : mt.holdemRaiseTooSmall(minTo) };
       }
+      noteEstimate();
       const allin = commit(target - seat.street);
       h.minRaise = Math.max(h.minRaise, target - h.currentBet);
       h.currentBet = target;
@@ -3575,6 +3661,9 @@ export class CasinoWorld implements World {
     h.toAct = null;
     h.phase = 'idle';
     h.button = nextButton;
+    const estimateSample = h.pendingEstimate;
+    h.pendingEstimate = undefined;
+    const actualEstimate = winner === 'ai' ? 1 : winner === 'split' ? 0.5 : 0;
     const record: HoldemRecord = {
       at: nowIso(this.opts.timezone),
       round: h.round,
@@ -3587,16 +3676,28 @@ export class CasinoWorld implements World {
       aiHole: by === 'showdown' ? formatHand(h.ai.cards) : [],
       aiMade: by === 'showdown' ? madeAi : undefined,
       playerMade: by === 'showdown' ? madePlayer : undefined,
+      ...(estimateSample !== undefined ? { estimate: { predicted: estimateSample, actual: actualEstimate } } : {}),
     };
+    let estimateNote = '';
+    if (estimateSample !== undefined) {
+      const previous = h.estimateStats ?? { samples: 0, predictedSum: 0, actualSum: 0 };
+      h.estimateStats = {
+        samples: previous.samples + 1,
+        predictedSum: previous.predictedSum + estimateSample,
+        actualSum: previous.actualSum + actualEstimate,
+      };
+      const stats = h.estimateStats;
+      estimateNote = `\n${mt.winRateEstimateHand(Math.round(estimateSample * 100), Math.round(actualEstimate * 100))}\n${mt.winRateEstimateMatch(stats.samples, Math.round((stats.predictedSum / stats.samples) * 100), Math.round((stats.actualSum / stats.samples) * 100))}`;
+    }
     recordHoldem(state, record);
     this.save();
     this.broadcast();
     const winnerLabel = winner === 'ai' ? mt.holdemYouWinPot : winner === 'player' ? mt.holdemOwnerWinsPot : mt.holdemSplitPot;
     const deltaText = `${deltaAi >= 0 ? '+' : ''}${deltaAi}`;
     const board = formatHand(h.community).join(' ') || '—';
-    const line = by === 'fold'
+    const line = (by === 'fold'
       ? mt.holdemResultFold(h.round, winnerLabel, pot, deltaText, state.ai.chips, state.player.chips, board)
-      : mt.holdemResultShowdown(h.round, madeAi, madePlayer, board, winnerLabel, pot, deltaText, state.ai.chips, state.player.chips);
+      : mt.holdemResultShowdown(h.round, madeAi, madePlayer, board, winnerLabel, pot, deltaText, state.ai.chips, state.player.chips)) + estimateNote;
     void this.host?.pushEvent({
       type: 'holdem.result',
       ts: nowIso(this.opts.timezone),

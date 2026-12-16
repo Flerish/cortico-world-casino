@@ -52,6 +52,8 @@ export interface HandRecord {
   strategy?: { decisions: number; matched: number };
   /** 本手偏离基本策略的步骤(没有偏离时缺省)。 */
   deviations?: StrategyStep[];
+  /** 本手每手牌取最后一步的胜率自估与实际结果(赢 1 / 平 0.5 / 输 0);没填自估时缺省。 */
+  estimates?: Array<{ predicted: number; actual: number }>;
 }
 
 /** 21 点对局状态;null = 桌上没有 21 点对局。 */
@@ -70,6 +72,8 @@ export interface BlackjackState {
   history: HandRecord[];
   /** 本场 AI 闲家累计的基本策略一致情况(旧档无此键,按 0 起算)。 */
   strategyStats?: { decisions: number; matched: number };
+  /** 本场 AI 闲家胜率自估累计(旧档无此键,按 0 起算);predictedSum/actualSum 是 0–1 概率之和。 */
+  estimateStats?: { samples: number; predictedSum: number; actualSum: number };
 }
 
 /** 抽鬼牌对局状态;null = 桌上没有抽鬼牌对局。 */
@@ -142,6 +146,10 @@ export interface HoldemState {
   handLimit?: number;
   /** 已打满手数上限,本场结束(不可再发下一手)。 */
   matchOver?: boolean;
+  /** 本手 AI 在最近一次 holdem_act 里填的胜率自估(0–1);没填缺省,发下一手时清空。 */
+  pendingEstimate?: number;
+  /** 本场胜率自估累计(旧档无此键,按 0 起算)。 */
+  estimateStats?: { samples: number; predictedSum: number; actualSum: number };
   history: HoldemRecord[];
 }
 
@@ -160,6 +168,8 @@ export interface HoldemRecord {
   /** 摊牌局双方的成牌名(弃牌局为空)。 */
   aiMade?: string;
   playerMade?: string;
+  /** 本手 AI 的胜率自估(0–1)与结果(赢 1 / 平 0.5 / 输 0);没填自估时缺省。 */
+  estimate?: { predicted: number; actual: number };
 }
 
 /** 花札一方的收集区(按四类分列;菊上杯 9♥ 在引擎里同时计入种与粕)。 */

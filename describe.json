@@ -46,7 +46,7 @@
     },
     {
       "name": "casino_player",
-      "description": "Act as the player in a blackjack hand; only valid while a blackjack hand is on the table and you are the player. Actions: \"bet\", \"hit\", \"stand\", \"double\", \"split\", \"insurance\", \"surrender\".",
+      "description": "Act as the player in a blackjack hand; only valid while a blackjack hand is on the table and you are the player. Actions: \"bet\", \"hit\", \"stand\", \"double\", \"split\", \"insurance\", \"surrender\". On hit/stand/double/split/surrender the receipt carries a basic-strategy reference and win-rate reference line; optionally pass winRate (0-100) with your own estimate of winning this hand — it is recorded and reviewed at settlement, and never changes the rules or payout.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -67,6 +67,10 @@
           "amount": {
             "type": "number",
             "description": "Stake for \"bet\" or \"insurance\"."
+          },
+          "winRate": {
+            "type": "number",
+            "description": "Optional: your own estimate (0-100) of winning this hand. Recorded for calibration and shown at settlement; never affects rules or payout."
           }
         },
         "required": [
@@ -236,7 +240,7 @@
     },
     {
       "name": "holdem_act",
-      "description": "Act in a Texas Hold'em hand when it is your turn: fold, check, call, bet or raise. For bet, amount is the stake; for raise, amount is the street total to raise to. The receipt echoes the board and the pot.",
+      "description": "Act in a Texas Hold'em hand when it is your turn: fold, check, call, bet or raise. For bet, amount is the stake; for raise, amount is the street total to raise to. The receipt echoes the board and the pot. Optionally pass winRate (0-100) with your own estimate of winning this hand; it is recorded and reviewed at settlement for calibration, and never changes the rules or the payout.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -255,6 +259,10 @@
           "amount": {
             "type": "number",
             "description": "For bet: the stake. For raise: the street total to raise to."
+          },
+          "winRate": {
+            "type": "number",
+            "description": "Optional: your own estimate (0-100) of winning this hand (the pot). Recorded for calibration and shown at settlement; never affects rules or payout."
           }
         },
         "required": [

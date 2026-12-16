@@ -49,6 +49,8 @@ export interface StrategyStep {
   kind: HandKind;
   total: number;
   up: number;
+  /** AI 自己填的当前手胜率自估(0–1);没填则缺省。 */
+  estimate?: number;
 }
 
 const chartOf = (hitsSoft17: boolean): StrategyChart => (hitsSoft17 ? BLACKJACK_CHART_H17 : BLACKJACK_CHART_S17);

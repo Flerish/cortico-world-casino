@@ -303,6 +303,118 @@ describe('Casino World(21 点 + 抽鬼牌)', () => {
     await world.stop();
   });
 
+  it('21 点:行动回执附引擎胜率与爆牌参考,winRate 自估写入结算、存档与累计', async () => {
+    rigTable({ shoe: [card(10, 0), card(6, 1), card(10, 2), card(7, 3), card(10, 4)] });
+    const world = worldWith(zeroRng);
+    await world.start(new FakeHost());
+    await act(world, 'newgame', { game: 'blackjack', dealer: 'player' });
+    const receipt = await tool(world, 'casino_player', { action: 'bet', amount: 50 });
+    expect(receipt).toContain('胜率参考');
+    // 硬 16 对 10:平局 0,未见 49 张里 29 张会爆牌 → 59%
+    expect(receipt).toMatch(/现在停牌 赢 \d+%、平 0%、输 \d+%;再要一张爆牌 59%/);
+    expect(await tool(world, 'casino_table', { action: 'status' })).toContain('再要一张爆牌 59%');
+    // 非法 winRate 直接拒绝,不消耗手牌
+    expect(await tool(world, 'casino_player', { action: 'hit', winRate: 120 })).toContain('winRate 要填 0 到 100');
+    const settled = await tool(world, 'casino_player', { action: 'hit', winRate: 35 });
+    expect(settled).toContain('胜率自估:本手估 35%,实际 0%');
+    expect(settled).toContain('本场胜率自估:1 手,平均自估 35%,实际 0%');
+    expect(settled).toContain('本手基本策略一致:0/1');
+    const state = (world as unknown as { state: TableState }).state;
+    expect(state.blackjack!.history[0]!.estimates).toEqual([{ predicted: 0.35, actual: 0 }]);
+    expect(state.blackjack!.history[0]!.deviations![0]).toMatchObject({ action: 'hit', base: 'surrender', estimate: 0.35 });
+    expect(state.blackjack!.estimateStats).toEqual({ samples: 1, predictedSum: 0.35, actualSum: 0 });
+    await world.stop();
+  });
+
+  it('21 点:自估与实际赢下对照,本场累计跨手累加', async () => {
+    // 第一手 20 对 6(庄家 6+7+5=18),停牌赢:自估 85%,实际 100%。
+    // 第二手硬 16 对 10 投降:自估 20%,实际 0%;本场 2 手平均自估 53%(52.5 四舍五入),实际 50%。
+    rigTable({ shoe: [card(10, 0), card(10, 1), card(6, 2), card(7, 3), card(5, 0), card(10, 1), card(6, 2), card(10, 3), card(7, 0)] });
+    const world = worldWith(zeroRng);
+    await world.start(new FakeHost());
+    await act(world, 'newgame', { game: 'blackjack', dealer: 'player' });
+    const receipt = await tool(world, 'casino_player', { action: 'bet', amount: 50 });
+    expect(receipt).toContain('对 10 对 6 → 停牌(S)');
+    expect(receipt).toContain('胜率参考');
+    const first = await tool(world, 'casino_player', { action: 'stand', winRate: 85 });
+    expect(first).toContain('本手基本策略一致:1/1');
+    expect(first).toContain('胜率自估:本手估 85%,实际 100%');
+    expect(first).toContain('本场胜率自估:1 手,平均自估 85%,实际 100%');
+    expect(await tool(world, 'casino_player', { action: 'bet', amount: 50 })).toContain('硬 16 对 10 → 投降(R)');
+    const second = await tool(world, 'casino_player', { action: 'surrender', winRate: 20 });
+    expect(second).toContain('胜率自估:本手估 20%,实际 0%');
+    expect(second).toContain('本场胜率自估:2 手,平均自估 53%,实际 50%');
+    const state = (world as unknown as { state: TableState }).state;
+    expect(state.blackjack!.estimateStats).toEqual({ samples: 2, predictedSum: 1.05, actualSum: 1 });
+    expect(state.blackjack!.history[0]!.estimates).toEqual([{ predicted: 0.2, actual: 0 }]);
+    expect(state.blackjack!.history[1]!.estimates).toEqual([{ predicted: 0.85, actual: 1 }]);
+    await world.stop();
+  });
+
+  it('德州:翻牌后状态与行动回执附胜率参考,winRate 自估写入结算与存档', async () => {
+    rigTable({
+      game: 'holdem',
+      holdem: {
+        phase: 'river',
+        round: 1,
+        button: 'player',
+        toAct: 'ai',
+        currentBet: 0,
+        minRaise: 20,
+        community: [card(1, 0), card(13, 0), card(12, 0), card(11, 0), card(2, 1)], // A♠ K♠ Q♠ J♠ 2♦
+        ai: { cards: [card(10, 0), card(3, 2)], committed: 100, street: 0, acted: true, folded: false, allIn: false }, // 10♠ 3♣ → 皇家同花
+        player: { cards: [card(9, 1), card(4, 2)], committed: 100, street: 0, acted: true, folded: false, allIn: false },
+        winner: null,
+        revealHole: false,
+        byFold: false,
+      },
+    });
+    const world = worldWith(zeroRng);
+    await world.start(new FakeHost());
+    const status = await tool(world, 'casino_table', { action: 'status' });
+    expect(status).toContain('胜率参考(对手按未见牌里随机两张估算,平局算半胜)');
+    expect(status).toContain('约 100%');
+    // 非法 winRate 拒绝,不结算
+    expect(await tool(world, 'holdem_act', { action: 'check', winRate: -5 })).toContain('winRate 要填 0 到 100');
+    expect(await tool(world, 'casino_table', { action: 'status' })).toContain('河牌');
+    // 双方本街都已行动,AI 过牌即摊牌:皇家同花赢下;自估 95%,实际 100%
+    const settled = await tool(world, 'holdem_act', { action: 'check', winRate: 95 });
+    expect(settled).toContain('胜率自估:本手估 95%,实际 100%');
+    expect(settled).toContain('本场胜率自估:1 手,平均自估 95%,实际 100%');
+    const state = (world as unknown as { state: TableState }).state;
+    expect(state.holdem!.history[0]!.estimate).toEqual({ predicted: 0.95, actual: 1 });
+    expect(state.holdem!.estimateStats).toEqual({ samples: 1, predictedSum: 0.95, actualSum: 1 });
+    expect(state.holdem!.pendingEstimate).toBeUndefined();
+    await world.stop();
+  });
+
+  it('德州:AI 弃牌时自估照记(实际 0),未填 winRate 不记', async () => {
+    rigTable({
+      game: 'holdem',
+      holdem: {
+        phase: 'river',
+        round: 1,
+        button: 'player',
+        toAct: 'ai',
+        currentBet: 0,
+        minRaise: 20,
+        community: [card(1, 0), card(13, 0), card(12, 0), card(11, 0), card(2, 1)],
+        ai: { cards: [card(9, 2), card(4, 3)], committed: 100, street: 0, acted: false, folded: false, allIn: false },
+        player: { cards: [card(9, 1), card(4, 2)], committed: 100, street: 0, acted: false, folded: false, allIn: false },
+        winner: null,
+        revealHole: false,
+        byFold: false,
+      },
+    });
+    const world = worldWith(zeroRng);
+    await world.start(new FakeHost());
+    const settled = await tool(world, 'holdem_act', { action: 'fold', winRate: 10 });
+    expect(settled).toContain('胜率自估:本手估 10%,实际 0%');
+    const state = (world as unknown as { state: TableState }).state;
+    expect(state.holdem!.history[0]!.estimate).toEqual({ predicted: 0.1, actual: 0 });
+    await world.stop();
+  });
+
   it('21 点:自然黑杰克立即 1.5 倍结算', async () => {
     rigTable({ shoe: [card(1, 0), card(13, 1), card(5, 2), card(9, 3)] });
     const world = worldWith(zeroRng);
