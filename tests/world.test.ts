@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ToolCallContext } from 'cortico/core/types.ts';
@@ -1190,6 +1190,65 @@ describe('Casino World(21 点 + 抽鬼牌)', () => {
     expect(snap.ai.chips).toBe(970);
     expect(snap.lastHoldem!.by).toBe('showdown');
     expect(snap.lastHoldem!.pot).toBe(60);
+    await world.stop();
+  });
+
+  it('德州:旧存档缺少行动线与对手统计时仍可读取并继续行动', async () => {
+    rigTable({ game: 'holdem' });
+    const file = join(dataDir(), 'casino-table.json');
+    const legacy = JSON.parse(readFileSync(file, 'utf8')) as TableState;
+    delete legacy.holdem!.actionLog;
+    delete legacy.holdem!.opponentResponseStats;
+    writeFileSync(file, JSON.stringify(legacy), 'utf8');
+
+    const world = worldWith(zeroRng);
+    await world.start(new FakeHost());
+    try {
+      const status = await tool(world, 'casino_table', { action: 'status' });
+      expect(status).not.toContain('本手公开行动线');
+      expect(status).not.toContain('本场对手面对下注的反应');
+      const state = (world as unknown as { state: TableState }).state;
+      state.holdem!.phase = 'preflop';
+      state.holdem!.round = 1;
+      state.holdem!.toAct = 'player';
+      state.holdem!.currentBet = 10;
+      state.holdem!.ai.street = 10;
+      state.holdem!.player.street = 5;
+      await act(world, 'call');
+      expect(state.holdem!.actionLog).toEqual([{ phase: 'preflop', actor: 'player', action: 'call', amount: 5 }]);
+      expect(state.holdem!.opponentResponseStats).toBeUndefined();
+    } finally {
+      await world.stop();
+    }
+  });
+
+  it('德州:公开行动线逐街留存,面对下注弃牌统计只计合法决策且旧档可缺省', async () => {
+    rigTable({});
+    const world = worldWith(zeroRng);
+    await world.start(new FakeHost());
+    await act(world, 'newgame', { game: 'holdem' });
+    await act(world, 'deal');
+    const before = (world as unknown as { state: TableState }).state.holdem!;
+    expect(before.actionLog).toHaveLength(2); // 两笔盲注
+    // 错误的过牌不能进流水，也不能计入面对下注样本。
+    await expect(act(world, 'check')).rejects.toThrow();
+    expect(before.actionLog).toHaveLength(2);
+    expect(before.opponentResponseStats).toEqual({ facedBet: 0, folded: 0, continued: 0 });
+    await act(world, 'call');
+    await tool(world, 'holdem_act', { action: 'raise', amount: 20 });
+    await act(world, 'fold');
+    const state = (world as unknown as { state: TableState }).state;
+    expect(state.holdem!.history[0]!.actionLog).toEqual([
+      { phase: 'preflop', actor: 'player', action: 'blind', amount: 5 },
+      { phase: 'preflop', actor: 'ai', action: 'blind', amount: 10 },
+      { phase: 'preflop', actor: 'player', action: 'call', amount: 5 },
+      { phase: 'preflop', actor: 'ai', action: 'raise', amount: 10, raiseTo: 20 },
+      { phase: 'preflop', actor: 'player', action: 'fold' },
+    ]);
+    expect(state.holdem!.opponentResponseStats).toEqual({ facedBet: 1, folded: 1, continued: 0 });
+    const status = await tool(world, 'casino_table', { action: 'status' });
+    expect(status).toContain('本场对手面对下注的反应:弃牌 1/1,继续 0/1');
+    expect(status).toContain('伙伴底牌 2 张(背面)'); // 弃牌后仍按原规则遮住对手底牌
     await world.stop();
   });
 

@@ -129,6 +129,15 @@ export interface HoldemSeat {
 }
 
 /** 德州扑克对局状态;null = 桌上没有德州对局。 */
+export interface HoldemActionRecord {
+  phase: Exclude<HoldemPhase, 'idle' | 'runout'>;
+  actor: 'ai' | 'player';
+  action: 'blind' | 'fold' | 'check' | 'call' | 'bet' | 'raise';
+  /** 本次投入金额；raise 同时记录 raiseTo，避免把目标额误读成追加额。 */
+  amount?: number;
+  raiseTo?: number;
+}
+
 export interface HoldemState {
   phase: HoldemPhase;
   round: number;
@@ -156,6 +165,10 @@ export interface HoldemState {
   pendingEstimate?: number;
   /** 本场胜率自估累计(旧档无此键,按 0 起算)。 */
   estimateStats?: { samples: number; predictedSum: number; actualSum: number };
+  /** 本手合法动作流水(旧档缺省为空);不含任何底牌或隐藏信息。 */
+  actionLog?: HoldemActionRecord[];
+  /** 本场玩家面对下注时的反应次数(按成功决策计,旧档缺省按 0 起算)。 */
+  opponentResponseStats?: { facedBet: number; folded: number; continued: number };
   history: HoldemRecord[];
 }
 
@@ -176,6 +189,8 @@ export interface HoldemRecord {
   playerMade?: string;
   /** 本手 AI 的胜率自估(0–1)与结果(赢 1 / 平 0.5 / 输 0);没填自估时缺省。 */
   estimate?: { predicted: number; actual: number };
+  /** 本手公开行动流水；弃牌局也只记动作，不含弃牌方底牌。 */
+  actionLog?: HoldemActionRecord[];
 }
 
 /** 花札一方的收集区(按四类分列;菊上杯 9♥ 在引擎里同时计入种与粕)。 */

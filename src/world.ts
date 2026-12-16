@@ -98,6 +98,7 @@ import {
   type HanafudaRecord,
   type HanafudaState,
   type HandRecord,
+  type HoldemActionRecord,
   type HoldemRecord,
   type HoldemSeat,
   type HoldemState,
@@ -3421,6 +3422,7 @@ export class CasinoWorld implements World {
     lines.push(...this.holdemInsightLines(mt, h.ai.cards, h.community));
     lines.push(h.revealHole && h.ai.cards.length ? mt.holdemOwnerHoleShown(this.cards(h.player.cards)) : h.player.cards.length ? mt.holdemOwnerHoleHidden(h.player.cards.length) : mt.holdemOwnerHoleHidden(2));
     lines.push(mt.holdemStatusChips(state.ai.chips, state.player.chips));
+    lines.push(...this.holdemActionLines(mt, h));
     const reviewLine = this.selfReviewLine(mt, 'holdem');
     if (reviewLine) lines.push(reviewLine);
     return lines.join('\n');
@@ -3438,6 +3440,31 @@ export class CasinoWorld implements World {
     // 翻牌后附摊牌胜率参考(对手按随机两张未见牌估算);翻牌前不计算。
     const equity = holdemEquity(hole, board);
     if (equity) lines.push(mt.holdemEquityLine(Math.round(equity.equity * 100), Math.round(equity.tie * 100)));
+    return lines;
+  }
+
+  /** 德州行动线只渲染公开动作与金额；旧存档缺字段时为空。 */
+  private holdemActionLines(mt: ModelText, h: HoldemState): string[] {
+    const actions = h.actionLog ?? [];
+    const lines = actions.length ? [mt.holdemActionLogTitle] : [];
+    const phaseNames = mt.holdemPhaseName;
+    const actorNames = { ai: mt.historyDealerYou, player: mt.historyDealerOwner };
+    const actionNames: Record<HoldemActionRecord['action'], string> = {
+      blind: mt.holdemActBlindName,
+      fold: mt.holdemActFoldName,
+      check: mt.holdemActCheckName,
+      call: mt.holdemActCallName,
+      bet: mt.holdemActBetName,
+      raise: mt.holdemActRaiseName,
+    };
+    for (const entry of actions) {
+      const amount = entry.action === 'raise'
+        ? `+${entry.amount ?? 0} (to ${entry.raiseTo ?? 0})`
+        : entry.amount !== undefined ? String(entry.amount) : '';
+      lines.push(mt.holdemActionLogLine(phaseNames[entry.phase], actorNames[entry.actor], actionNames[entry.action], amount));
+    }
+    const stats = h.opponentResponseStats;
+    if (stats?.facedBet) lines.push(mt.holdemOpponentFacts(stats.folded, stats.facedBet, stats.continued));
     return lines;
   }
 
@@ -3480,6 +3507,14 @@ export class CasinoWorld implements World {
     h.minRaise = bb;
     h.toAct = null;
     h.pendingEstimate = undefined;
+    h.actionLog = [];
+    h.opponentResponseStats ??= { facedBet: 0, folded: 0, continued: 0 };
+    const aiBlind = h.button === 'ai' ? Math.min(sb, this.holdemAvail(h.ai, 'ai')) : Math.min(bb, this.holdemAvail(h.ai, 'ai'));
+    const playerBlind = h.button === 'player' ? Math.min(sb, this.holdemAvail(h.player, 'player')) : Math.min(bb, this.holdemAvail(h.player, 'player'));
+    h.actionLog.push(
+      { phase: 'preflop', actor: h.button, action: 'blind', amount: h.button === 'ai' ? aiBlind : playerBlind },
+      { phase: 'preflop', actor: h.button === 'ai' ? 'player' : 'ai', action: 'blind', amount: h.button === 'ai' ? playerBlind : aiBlind },
+    );
     // 德州每手都用整副新牌:中途换靴会出现重复牌,绝不复用上一手的牌靴(测试 rig 走预写路径)。
     if (!(state.drawn === 0 && state.shoe.length === 52 && h.round === 1)) {
       state.shoe = shuffled(freshDeck(), this.opts.rng ?? Math.random);
@@ -3555,6 +3590,7 @@ export class CasinoWorld implements World {
           : mt.holdemTurnNotifyRaiseClosed(h.round, phaseName, pot, toCall, cap);
     // 近况只在翻牌前首次轮到时带一次,避免每次行动都重复同一段自我记录。
     const reviewLine = h.phase === 'preflop' ? this.selfReviewLine(mt, 'holdem') : '';
+    const actionLines = this.holdemActionLines(mt, h);
     void this.host?.pushEvent({
       type: 'holdem.turn',
       ts: nowIso(this.opts.timezone),
@@ -3562,7 +3598,7 @@ export class CasinoWorld implements World {
       origin: 'internal',
       senderKey: this.id,
       // 牌面直接随事件带出:模型不必先查 casino_table,每步省一次往返。
-      text: `${text}\n${this.holdemOwnBoardLines(mt, h).join('\n')}${reviewLine ? `\n${reviewLine}` : ''}${this.rulesNudge('holdem')}`,
+      text: `${text}\n${this.holdemOwnBoardLines(mt, h).join('\n')}${actionLines.length ? `\n${actionLines.join('\n')}` : ''}${reviewLine ? `\n${reviewLine}` : ''}${this.rulesNudge('holdem')}`,
     }, { trigger: 'flush' });
   }
 
@@ -3591,6 +3627,25 @@ export class CasinoWorld implements World {
     if (typeof estimate === 'string') return { ok: false, text: estimate };
     const noteEstimate = (): void => {
       if (actor === 'ai' && estimate !== undefined) h.pendingEstimate = estimate;
+    };
+    const recordAction = (amount?: number, raiseTo?: number): void => {
+      if (!['fold', 'check', 'call', 'bet', 'raise'].includes(action)) return;
+      const actionRecord: HoldemActionRecord = {
+        phase: h.phase as Exclude<HoldemState['phase'], 'idle' | 'runout'>,
+        actor,
+        action: action as HoldemActionRecord['action'],
+        ...(amount !== undefined ? { amount } : {}),
+        ...(raiseTo !== undefined ? { raiseTo } : {}),
+      };
+      h.actionLog ??= [];
+      h.actionLog.push(actionRecord);
+      const facedVoluntaryBet = toCall > 0 && (h.phase !== 'preflop' || h.currentBet > bb);
+      if (actor === 'player' && facedVoluntaryBet) {
+        h.opponentResponseStats ??= { facedBet: 0, folded: 0, continued: 0 };
+        h.opponentResponseStats.facedBet++;
+        if (action === 'fold') h.opponentResponseStats.folded++;
+        else h.opponentResponseStats.continued++;
+      }
     };
     const other: 'ai' | 'player' = actor === 'ai' ? 'player' : 'ai';
     const seat = actor === 'ai' ? h.ai : h.player;
@@ -3629,6 +3684,7 @@ export class CasinoWorld implements World {
 
     if (action === 'fold') {
       noteEstimate();
+      recordAction();
       seat.folded = true;
       const line = await this.holdemSettle(other, 'fold', '', '');
       if (actor === 'player') this.notifyHoldemAction(mt.holdemActionFold(ownerLabel));
@@ -3640,6 +3696,7 @@ export class CasinoWorld implements World {
     if (action === 'check') {
       if (toCall > 0) return { ok: false, text: mt.holdemCannotCheck };
       noteEstimate();
+      recordAction();
       const suffix = await this.holdemAdvance(actor);
       return { ok: true, text: this.holdemReceipt(actor, actText(false, suffix)) };
     }
@@ -3647,6 +3704,7 @@ export class CasinoWorld implements World {
       if (toCall <= 0) return { ok: false, text: mt.holdemNothingToCall };
       noteEstimate();
       const pay = Math.min(toCall, avail);
+      recordAction(pay);
       const allin = commit(pay);
       const suffix = await this.holdemAdvance(actor);
       return { ok: true, text: this.holdemReceipt(actor, actText(allin, suffix)) };
@@ -3663,6 +3721,7 @@ export class CasinoWorld implements World {
         if (wagerError === 'over-cap') return { ok: false, text: mt.holdemBetOverCap(cap) };
         if (wagerError === 'over-balance') return { ok: false, text: mt.holdemBetOverBalance(avail) };
         noteEstimate();
+        recordAction(amount);
         const allin = commit(amount);
         h.currentBet = seat.street;
         h.minRaise = Math.max(bb, amount);
@@ -3683,6 +3742,7 @@ export class CasinoWorld implements World {
         return { ok: false, text: minTo > cap ? mt.holdemRaiseCapClosed(cap) : mt.holdemRaiseTooSmall(minTo) };
       }
       noteEstimate();
+      recordAction(target - seat.street, target);
       const allin = commit(target - seat.street);
       h.minRaise = Math.max(h.minRaise, target - h.currentBet);
       h.currentBet = target;
@@ -3875,6 +3935,7 @@ export class CasinoWorld implements World {
       aiMade: by === 'showdown' ? madeAi : undefined,
       playerMade: by === 'showdown' ? madePlayer : undefined,
       ...(estimateSample !== undefined ? { estimate: { predicted: estimateSample, actual: actualEstimate } } : {}),
+      ...(h.actionLog?.length ? { actionLog: h.actionLog.map((entry) => ({ ...entry })) } : {}),
     };
     let estimateNote = '';
     if (estimateSample !== undefined) {
