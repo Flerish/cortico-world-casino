@@ -61,6 +61,7 @@ import {
 } from './item-blackjack.ts';
 import { holdemInsight } from './holdem-insight.ts';
 import { BLACKJACK_CHART_H17, BLACKJACK_CHART_S17 } from './blackjack-chart.ts';
+import { chartAdvice, type BasicAction, type HandKind, type StrategyAdvice, type StrategyStep } from './blackjack-coach.ts';
 import {
   formatHand,
   newSeat,
@@ -2029,7 +2030,7 @@ export class CasinoWorld implements World {
             r.hands.map((h) => `${h.cards.join(' ')}(${mt[OUTCOME_KEYS[h.outcome]]})`).join(' / '),
             r.dealerCards.join(' '),
             `${r.delta >= 0 ? '+' : ''}${r.delta}`,
-          ),
+          ) + (r.strategy ? mt.blackjackHistoryCoach(r.strategy.matched, r.strategy.decisions) : ''),
         );
         out.push(mt.historyTitle(lines.length), ...lines);
       }
@@ -2127,6 +2128,14 @@ export class CasinoWorld implements World {
       lines.push(mt.statusDealerRevealed(this.cards(bj.dealerCards), handValue(bj.dealerCards).total));
     } else if (bj.dealerCards.length) {
       lines.push(mt.statusDealerUpcard(formatCard(bj.dealerCards[0] ?? { rank: 0, suit: 0 })));
+    }
+    if (!aiDealer) {
+      if (bj.phase === 'playerActing') {
+        const coach = this.blackjackCoachLine(bj);
+        if (coach) lines.push(coach);
+      } else if (bj.phase === 'insurance') {
+        lines.push(mt.blackjackCoachInsurance);
+      }
     }
     return lines.join('\n');
   }
@@ -2531,6 +2540,7 @@ export class CasinoWorld implements World {
     }
     const hand = bj.hands[bj.activeHand]!;
     if (action === 'hit') {
+      this.recordStrategyStep(bj, hand, 'hit');
       hand.cards.push(this.draw());
       if (handValue(hand.cards).total > 21) hand.stood = true;
       const value = handValue(hand.cards);
@@ -2538,6 +2548,7 @@ export class CasinoWorld implements World {
       return await this.advanceOrPlay(hand);
     }
     if (action === 'stand') {
+      this.recordStrategyStep(bj, hand, 'stand');
       hand.stood = true;
       this.notifyAction(mt.ownerStands(handValue(hand.cards).total, this.cards(hand.cards)));
       return await this.advanceOrPlay(hand);
@@ -2549,6 +2560,7 @@ export class CasinoWorld implements World {
       if (error === 'double-two-cards-only') return { ok: false, text: mt.doubleTwoCardsOnly };
       if (error === 'double-over-max') return { ok: false, text: mt.doubledOverMax(this.opts.cfg.maxBet) };
       if (error === 'double-over-balance') return { ok: false, text: mt.doubledOverBalance(hand.bet * 2 + otherBets, idlerChips) };
+      this.recordStrategyStep(bj, hand, 'double');
       hand.bet *= 2;
       hand.doubled = true;
       hand.cards.push(this.draw());
@@ -2564,12 +2576,15 @@ export class CasinoWorld implements World {
       if (error === 'split-two-cards-only') return { ok: false, text: mt.splitTwoCardsOnly };
       if (error === 'split-same-rank') return { ok: false, text: mt.splitSameRank };
       if (error === 'split-over-limits') return { ok: false, text: mt.splitOverLimits(hand.bet * 2, idlerChips) };
+      this.recordStrategyStep(bj, hand, 'split');
       const card0 = hand.cards[0]!;
       const card1 = hand.cards[1]!;
       const isAce = card0.rank === 1;
       const makeHand = (card: Card): IdlerHand => ({ cards: [card], bet: hand.bet, doubled: false, stood: false, fromSplit: true, outcome: null });
       const hand0 = makeHand(card0);
       const hand1 = makeHand(card1);
+      // 分牌这一步记在第一手名下;第二手从两张牌重新开始计。
+      hand0.steps = hand.steps;
       hand0.cards.push(this.draw());
       hand1.cards.push(this.draw());
       if (isAce) {
@@ -2589,6 +2604,7 @@ export class CasinoWorld implements World {
     if (action === 'surrender') {
       const error = blackjackActionError({ action, cards: hand.cards, bet: hand.bet, handCount: bj.hands.length, fromSplit: hand.fromSplit, maxBet: this.opts.cfg.maxBet, availableChips: 0 });
       if (error === 'surrender-fresh-only') return { ok: false, text: mt.surrenderFreshOnly };
+      this.recordStrategyStep(bj, hand, 'surrender');
       hand.outcome = 'surrender';
       hand.stood = true;
       this.notifyAction(mt.ownerSurrendered);
@@ -2763,6 +2779,10 @@ export class CasinoWorld implements World {
     idlerSeat.wins += idlerWins;
     idlerSeat.losses += idlerLosses;
     idlerSeat.pushes += idlerPushes;
+    // AI 当闲家时复盘本手每一步是否走了基本策略基准(只记 AI 自己的决策,不评主人的动作)。
+    const strategySteps = playerIsIdler ? bj.hands.flatMap((hand) => hand.steps ?? []) : [];
+    const strategyMatched = strategySteps.filter((step) => step.action === step.base).length;
+    const strategyDeviations = strategySteps.filter((step) => step.action !== step.base);
     const record: HandRecord = {
       dealer: bj.aiRole === 'dealer' ? 'ai' : 'player',
       round: bj.round,
@@ -2774,7 +2794,18 @@ export class CasinoWorld implements World {
       delta,
       surrendered: bj.hands.some((h) => h.outcome === 'surrender'),
       at: nowIso(this.opts.timezone),
+      ...(strategySteps.length ? { strategy: { decisions: strategySteps.length, matched: strategyMatched } } : {}),
+      ...(strategyDeviations.length ? { deviations: strategyDeviations } : {}),
     };
+    let strategyNotes = '';
+    if (strategySteps.length) {
+      const previous = bj.strategyStats ?? { decisions: 0, matched: 0 };
+      bj.strategyStats = { decisions: previous.decisions + strategySteps.length, matched: previous.matched + strategyMatched };
+      const deviationItems = strategyDeviations.map((step) =>
+        mt.blackjackCoachDeviation(this.coachHandText(step.kind, step.total), this.coachUpText(step.up), mt.blackjackBaseAction[step.action], mt.blackjackBaseAction[step.base], step.code),
+      );
+      strategyNotes = `\n${mt.blackjackCoachHandSummary(strategyMatched, strategySteps.length, deviationItems)}\n${mt.blackjackCoachMatchSummary(bj.strategyStats.matched, bj.strategyStats.decisions)}`;
+    }
     recordHand(this.state!, record);
     bj.phase = 'betting';
     bj.round++;
@@ -2798,15 +2829,16 @@ export class CasinoWorld implements World {
     );
     // 每手结算都推事件(flush):AI 坐庄时这是叫它开口的铃;AI 当闲家时回执里已有同一份
     // 结算,事件让它有机会收尾——重复口径由环境提示词管住。
+    const fullLine = line + strategyNotes;
     void this.host?.pushEvent({
       type: 'casino.result',
       ts: nowIso(this.opts.timezone),
       source: this.id,
       origin: 'internal',
       senderKey: this.id,
-      text: line,
+      text: fullLine,
     }, { trigger: 'flush' });
-    return line;
+    return fullLine;
   }
 
   /** 闲家手进行中的回执:每手的牌与点数、庄家明牌、押注与余额;保险阶段附决定提示。 */
@@ -2821,13 +2853,69 @@ export class CasinoWorld implements World {
       return mt.statusHandLine(mark, this.cards(hand.cards), value.total, value.soft, hand.bet, hand.doubled, hand.stood);
     });
     const insuranceNote = bj.phase === 'insurance' ? mt.insurancePrompt(Math.floor(bj.bet / 2)) : '';
+    const coachNote = aiIsIdler
+      ? bj.phase === 'playerActing' ? this.blackjackCoachLine(bj) : bj.phase === 'insurance' ? mt.blackjackCoachInsurance : ''
+      : '';
     return [
       aiIsIdler ? mt.handInProgress : mt.ownersHandInProgress,
       ...hands,
       `${mt.statusDealerUpcard(formatCard(bj.dealerCards[0] ?? { rank: 0, suit: 0 }))} ${mt.statusBet(bj.bet)} ${mt.holeHiddenNote} ${mt.bankStatusOwn(ownChips)}`,
       insuranceNote,
+      coachNote,
       aiIsIdler ? mt.playerNextHint : '',
     ].filter(Boolean).join('\n');
+  }
+
+  /** 闲家一手牌的基本策略基准:按本桌规则查表,并按这一刻的实际合法性(余额、上限、已分牌)回退。 */
+  private blackjackAdvice(bj: BlackjackState, hand: IdlerHand): StrategyAdvice | null {
+    const up = bj.dealerCards[0]?.rank;
+    if (up === undefined || hand.cards.length < 2) return null;
+    const idlerChips = bj.aiRole === 'player' ? this.state!.ai.chips : this.state!.player.chips;
+    const otherBets = bj.hands.reduce((sum, h) => sum + h.bet, 0) - hand.bet;
+    const common = {
+      cards: hand.cards,
+      bet: hand.bet,
+      handCount: bj.hands.length,
+      fromSplit: hand.fromSplit,
+      maxBet: this.opts.cfg.maxBet,
+      availableChips: idlerChips,
+    };
+    return chartAdvice({
+      cards: hand.cards,
+      dealerUpcardRank: up,
+      hitsSoft17: this.opts.cfg.dealerHitsSoft17,
+      canDouble: blackjackActionError({ ...common, action: 'double', otherHandBets: otherBets }) === null,
+      canSplit: blackjackActionError({ ...common, action: 'split' }) === null,
+      canSurrender: blackjackActionError({ ...common, action: 'surrender', availableChips: 0 }) === null,
+    });
+  }
+
+  private coachHandText(kind: HandKind, total: number): string {
+    const label = this.mt().blackjackHandKind[kind];
+    return `${label} ${kind === 'pair' && total === 11 ? 'A' : total}`;
+  }
+
+  private coachUpText(up: number): string {
+    return up === 1 ? 'A' : String(up);
+  }
+
+  /** 行动回执里的一行基本策略参考(不是命令,只给模型看一眼表)。 */
+  private blackjackCoachLine(bj: BlackjackState): string {
+    const hand = bj.hands[bj.activeHand];
+    if (!hand || hand.stood) return '';
+    const advice = this.blackjackAdvice(bj, hand);
+    if (!advice) return '';
+    const mt = this.mt();
+    return mt.blackjackCoachLine(this.coachHandText(advice.kind, advice.total), this.coachUpText(advice.up), mt.blackjackBaseAction[advice.action], advice.code);
+  }
+
+  /** AI 当闲家时记下这一步决策与基准(用于结算复盘);主人/AI 坐庄时不记。 */
+  private recordStrategyStep(bj: BlackjackState, hand: IdlerHand, action: BasicAction): void {
+    if (bj.aiRole !== 'player') return;
+    const advice = this.blackjackAdvice(bj, hand);
+    if (!advice) return;
+    const step: StrategyStep = { action, base: advice.action, code: advice.code, kind: advice.kind, total: advice.total, up: advice.up };
+    (hand.steps ??= []).push(step);
   }
 
   /** 轮到 AI(闲家):下注或保险决定,推 flush 事件。本次挂载第一次下注时顺带提一句基本策略表在哪。 */
@@ -2858,7 +2946,7 @@ export class CasinoWorld implements World {
       source: this.id,
       origin: 'internal',
       senderKey: this.id,
-      text: mt.insuranceTurn(Math.floor(bj.bet / 2), this.state!.ai.chips, this.state!.player.chips),
+      text: mt.insuranceTurn(Math.floor(bj.bet / 2), this.state!.ai.chips, this.state!.player.chips) + (bj.aiRole === 'player' ? mt.blackjackCoachInsurance : ''),
     }, { trigger: 'flush' });
   }
 

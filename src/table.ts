@@ -5,6 +5,7 @@ import type { Card } from './cards.ts';
 import { formatCard } from './cards.ts';
 import type { HanaCard } from './hanafuda.ts';
 import type { ItemBlackjackState } from './item-blackjack.ts';
+import type { StrategyStep } from './blackjack-coach.ts';
 
 /** 庄闲角色(21 点);AI 与玩家各执一个,互为对家。庄家是机械的银行,按固定规则自动打。 */
 export type Role = 'dealer' | 'player';
@@ -22,6 +23,8 @@ export interface IdlerHand {
   stood: boolean;
   fromSplit: boolean;
   outcome: Outcome | null;
+  /** AI 当闲家时本手每步决策的动作与基本策略基准(旧档无此键)。 */
+  steps?: StrategyStep[];
 }
 
 /** 筹码口袋与战绩(21 点用;抽鬼牌不动它)。 */
@@ -45,6 +48,10 @@ export interface HandRecord {
   delta: number;
   surrendered: boolean;
   at: string;
+  /** 本手 AI 闲家的基本策略一致情况(仅 AI 当闲家且有决策时记录;旧档无此键)。 */
+  strategy?: { decisions: number; matched: number };
+  /** 本手偏离基本策略的步骤(没有偏离时缺省)。 */
+  deviations?: StrategyStep[];
 }
 
 /** 21 点对局状态;null = 桌上没有 21 点对局。 */
@@ -61,6 +68,8 @@ export interface BlackjackState {
   holeRevealed: boolean;
   dealerActing: boolean;
   history: HandRecord[];
+  /** 本场 AI 闲家累计的基本策略一致情况(旧档无此键,按 0 起算)。 */
+  strategyStats?: { decisions: number; matched: number };
 }
 
 /** 抽鬼牌对局状态;null = 桌上没有抽鬼牌对局。 */

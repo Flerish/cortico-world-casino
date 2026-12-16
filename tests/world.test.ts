@@ -257,6 +257,52 @@ describe('Casino World(21 点 + 抽鬼牌)', () => {
     await world.stop();
   });
 
+  it('21 点:AI 闲家行动回执附基本策略参考,偏离记入结算、存档与历史', async () => {
+    // AI 闲家:10♠ 6♥ = 硬 16,庄家明牌 10♣;表为投降(R)。AI 偏要要牌,补 10♦ 爆牌(26)。
+    rigTable({ shoe: [card(10, 0), card(6, 1), card(10, 2), card(7, 3), card(10, 4)] });
+    const world = worldWith(zeroRng);
+    await world.start(new FakeHost());
+    await act(world, 'newgame', { game: 'blackjack', dealer: 'player' });
+    const receipt = await tool(world, 'casino_player', { action: 'bet', amount: 50 });
+    expect(receipt).toContain('基本策略参考');
+    expect(receipt).toContain('硬 16 对 10 → 投降(R)');
+    // 状态查询也附同一行参考
+    expect(await tool(world, 'casino_table', { action: 'status' })).toContain('硬 16 对 10 → 投降(R)');
+    const settled = await tool(world, 'casino_player', { action: 'hit' });
+    expect(settled).toContain('本手基本策略一致:0/1');
+    expect(settled).toContain('硬 16 对 10:选了要牌,表为投降(R)');
+    expect(settled).toContain('本场基本策略一致:0/1');
+    const state = (world as unknown as { state: TableState }).state;
+    expect(state.blackjack!.strategyStats).toEqual({ decisions: 1, matched: 0 });
+    expect(state.blackjack!.history[0]!.strategy).toEqual({ decisions: 1, matched: 0 });
+    expect(state.blackjack!.history[0]!.deviations).toHaveLength(1);
+    expect(state.blackjack!.history[0]!.deviations![0]).toMatchObject({ action: 'hit', base: 'surrender', code: 'R', kind: 'hard', total: 16, up: 10 });
+    expect(await tool(world, 'casino_table', { action: 'history' })).toContain('(基本策略 0/1)');
+    await world.stop();
+  });
+
+  it('21 点:照基本策略投降记一致,本场累计跨手累加', async () => {
+    rigTable({ shoe: [card(10, 0), card(6, 1), card(10, 2), card(7, 3), card(10, 1), card(6, 2), card(10, 3), card(7, 0)] });
+    const world = worldWith(zeroRng);
+    await world.start(new FakeHost());
+    await act(world, 'newgame', { game: 'blackjack', dealer: 'player' });
+    expect(await tool(world, 'casino_player', { action: 'bet', amount: 50 })).toContain('硬 16 对 10 → 投降(R)');
+    const first = await tool(world, 'casino_player', { action: 'surrender' });
+    expect(first).toContain('本手基本策略一致:1/1');
+    expect(first).toContain('本场基本策略一致:1/1');
+    expect(first).not.toContain('偏离基准');
+    // 同一场第二手(牌靴顺序仍是 10,6,10,7)照表投降 → 本场累计 2/2
+    expect(await tool(world, 'casino_player', { action: 'bet', amount: 50 })).toContain('硬 16 对 10 → 投降(R)');
+    const second = await tool(world, 'casino_player', { action: 'surrender' });
+    expect(second).toContain('本手基本策略一致:1/1');
+    expect(second).toContain('本场基本策略一致:2/2');
+    const state = (world as unknown as { state: TableState }).state;
+    expect(state.blackjack!.strategyStats).toEqual({ decisions: 2, matched: 2 });
+    expect(state.blackjack!.history).toHaveLength(2);
+    expect(state.blackjack!.history.every((r) => r.strategy?.matched === 1 && r.deviations === undefined)).toBe(true);
+    await world.stop();
+  });
+
   it('21 点:自然黑杰克立即 1.5 倍结算', async () => {
     rigTable({ shoe: [card(1, 0), card(13, 1), card(5, 2), card(9, 3)] });
     const world = worldWith(zeroRng);
