@@ -7,6 +7,7 @@ import { CASINO_DEFAULTS } from '../src/config.ts';
 import { CASINO } from '../src/definition.ts';
 import { ibNewState } from '../src/item-blackjack.ts';
 import { loadMatches } from '../src/matches.ts';
+import { loadSelfReview } from '../src/self-review.ts';
 import { loadTable, saveTable } from '../src/table-store.ts';
 import { newBlackjackState, newHanafudaState, newHoldemState, newTable } from '../src/table.ts';
 import { CasinoWorld } from '../src/world.ts';
@@ -25,14 +26,18 @@ afterEach(async () => {
   rmSync(scratchDir, { recursive: true, force: true });
 });
 
-async function start() {
+async function start(host = new FakeHost()) {
   const world = new CasinoWorld({ cfg: { ...CASINO_DEFAULTS, dealDelayMs: 0 }, dataDir: ctx.dataDir, botDir: ctx.botDir, timezone: 'UTC' });
-  await world.start(new FakeHost());
+  await world.start(host);
   worlds.push(world);
   return world;
 }
 function act(world: CasinoWorld, action: string, rest: Record<string, unknown> = {}) {
   return world.webUi().invoke!('table', 'action', [{ action, ...rest }]);
+}
+async function tool(world: CasinoWorld, name: string, args: Record<string, unknown> = {}) {
+  const definition = world.tools().find((entry) => entry.name === name)!;
+  return definition.handler(args, {} as never);
 }
 function saved() { return loadTable(ctx.dataDir)!; }
 
@@ -157,6 +162,78 @@ it.each(['newgame', 'resetmatch'])('%s 只清理道具版，归档使用道具�
   expect(loadMatches(ctx.dataDir)).toMatchObject([{ aiChips: 321, playerChips: 567, aiNet: 321 - chips, playerNet: 567 - chips, winner: 'player' }]);
   if (action === 'resetmatch') expect(saved()).toMatchObject({ game: null, itemBlackjack: null });
   else expect(saved().itemBlackjack!.ai.chips).not.toBe(321);
+});
+
+function pendingHoldemFold(): void {
+  const table = newTable(chips);
+  table.game = table.seatsOwner = 'holdem';
+  const holdem = table.holdem = newHoldemState('ai');
+  Object.assign(holdem, {
+    round: 1,
+    phase: 'preflop' as const,
+    toAct: 'ai' as const,
+    currentBet: 20,
+    minRaise: 20,
+    ai: { ...holdem.ai, cards: [{ rank: 2, suit: 0 }, { rank: 3, suit: 0 }], committed: 20, street: 20 },
+    player: { ...holdem.player, cards: [{ rank: 4, suit: 1 }, { rank: 5, suit: 1 }], committed: 20, street: 20 },
+    pendingEstimate: 50,
+  });
+  saveTable(ctx.dataDir, table);
+}
+
+it('德州个人档案写入失败后重启补写一次，筹码与结算事件不重复', async () => {
+  pendingHoldemFold();
+  const host = new FakeHost();
+  const world = await start(host);
+  const blocker = join(ctx.dataDir, 'casino-self-review.json.tmp');
+  mkdirSync(blocker);
+  try {
+    await expect(tool(world, 'holdem_act', { action: 'fold' })).rejects.toThrow();
+    expect(saved()).toMatchObject({
+      ai: { chips: chips - 20 },
+      holdem: { phase: 'idle', winner: 'player', history: [{ settlementId: expect.any(String), delta: -20 }] },
+      pendingSettlement: { settlementId: expect.any(String), review: { game: 'holdem' } },
+    });
+    expect(loadSelfReview(ctx.dataDir).holdem).toEqual([]);
+    expect(host.events.filter((event) => event.type === 'holdem.result')).toHaveLength(0);
+  } finally {
+    rmdirSync(blocker);
+  }
+  await start();
+  const first = saved();
+  const reviews = loadSelfReview(ctx.dataDir).holdem;
+  expect(first.pendingSettlement).toBeUndefined();
+  expect(reviews).toHaveLength(1);
+  expect(reviews[0]!.settlementId).toBe(first.holdem!.history[0]!.settlementId);
+  expect(first.ai.chips).toBe(chips - 20);
+  await start();
+  expect(saved()).toEqual(first);
+  expect(loadSelfReview(ctx.dataDir).holdem).toEqual(reviews);
+});
+
+it('德州桌面事务写入失败时保留已结算事务，重试只恢复一次', async () => {
+  pendingHoldemFold();
+  const host = new FakeHost();
+  const world = await start(host);
+  const blocker = join(ctx.dataDir, 'casino-table.json.tmp');
+  mkdirSync(blocker);
+  try {
+    await expect(tool(world, 'holdem_act', { action: 'fold' })).rejects.toThrow();
+    expect(saved()).toMatchObject({ holdem: { phase: 'preflop', winner: null }, ai: { chips } });
+    expect(host.events.filter((event) => event.type === 'holdem.result')).toHaveLength(0);
+  } finally {
+    rmdirSync(blocker);
+  }
+  await tool(world, 'casino_table', { action: 'status' });
+  const first = saved();
+  const reviews = loadSelfReview(ctx.dataDir).holdem;
+  expect(first).toMatchObject({ ai: { chips: chips - 20 }, holdem: { winner: 'player', history: [{ settlementId: expect.any(String) }] } });
+  expect(first.pendingSettlement).toBeUndefined();
+  expect(reviews).toHaveLength(1);
+  expect(host.events.filter((event) => event.type === 'holdem.result')).toHaveLength(0);
+  await start();
+  expect(saved()).toEqual(first);
+  expect(loadSelfReview(ctx.dataDir).holdem).toEqual(reviews);
 });
 
 it('场次文件写入失败后重启补写，重复重启不会新增第二条归档', async () => {

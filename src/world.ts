@@ -55,11 +55,7 @@ import { RemoteHanafuda } from './remote-hanafuda.ts';
 import { buildSpectateSnapshot } from './online-spectate.ts';
 import { loadMatches, MATCHES_LIMIT, saveMatches, type MatchRecord, type MatchReview } from './matches.ts';
 import {
-  addBlackjackReview,
-  addHanafudaReview,
-  addHoldemReview,
-  addItembReview,
-  addOldMaidReview,
+  appendSelfReviewOnce,
   loadSelfReview,
   saveSelfReview,
   summarizeBlackjackReview,
@@ -69,6 +65,7 @@ import {
   summarizeOldMaidReview,
   type EstimateSummary,
   type SelfReviewArchive,
+  type SelfReviewEntry,
 } from './self-review.ts';
 import {
   IB_ACTIONS, ibApplyAction, ibBustChance, ibNewState, ibBuy, ibSkipShop, ibCommitDecision, ibCommitItems,
@@ -494,6 +491,7 @@ export class CasinoWorld implements World {
     }
     this.matches = loadMatches(this.opts.dataDir);
     this.selfReviewCache = loadSelfReview(this.opts.dataDir);
+    this.flushPendingSettlement();
     this.setupStarpost();
     await this.resumeActiveGame();
     if (this.opts.cfg.proactiveInvite && this.state.game === null) {
@@ -1862,6 +1860,7 @@ export class CasinoWorld implements World {
 
   private async handleTool(name: string, args: Record<string, unknown>): Promise<string> {
     if (!this.state) this.state = loadTable(this.opts.dataDir) ?? newTable(this.opts.cfg.startChips);
+    this.flushPendingSettlement();
     if (name === 'casino_table') return this.toolTable(args);
     if (name === 'casino_player') return this.toolPlayer(args);
     if (name === 'casino_bank') return this.toolBank(args);
@@ -1948,6 +1947,8 @@ export class CasinoWorld implements World {
     const result = ib.lastResult;
     let estimateNote = '';
     if (result && result !== before) {
+      const settlementId = globalThis.crypto.randomUUID();
+      result.settlementId = settlementId;
       // 本局结算时消费 AI 最近一次填的胜率自估:赢 1 / 滚存平 0.5 / 输 0。
       const predicted = ib.pendingEstimate;
       ib.pendingEstimate = undefined;
@@ -1958,15 +1959,18 @@ export class CasinoWorld implements World {
         result.estimate = { predicted, actual };
         estimateNote = `\n${applied.note}`;
       }
-      this.rememberSelfReview((archive) => addItembReview(archive, {
+      const review: SelfReviewEntry = { game: 'itemb', record: {
+        settlementId,
         at: result.at,
         round: result.round,
         winner: result.winner === 'ai' || result.winner === 'player' ? result.winner : 'carry',
         pot: result.pot,
         ...(result.estimate ? { estimate: { predicted: result.estimate.predicted, actual: result.estimate.actual } } : {}),
-      }));
+      } };
+      this.persistSettlement(settlementId, review);
+    } else {
+      this.save();
     }
-    this.save();
     this.broadcast();
     if (result && result !== before) {
       // 赢家按座位点名(你 / 主人):道具版的庄闲每局随机,不能当座位代称。
@@ -2832,6 +2836,7 @@ export class CasinoWorld implements World {
     // 返回大厅等清桌操作落在发牌/停顿窗口时,这里会拿到空桌:直接收口,不再结算。
     const bj = this.state?.blackjack;
     if (this.state?.game !== 'blackjack' || !bj) return mt.returnedToLobby;
+    const settlementId = globalThis.crypto.randomUUID();
     const dealer = handValue(bj.dealerCards);
     const playerIsIdler = bj.aiRole === 'player';
     const idlerSeat: SeatState = playerIsIdler ? this.state!.ai : this.state!.player;
@@ -2887,6 +2892,7 @@ export class CasinoWorld implements World {
       }
     }
     const record: HandRecord = {
+      settlementId,
       dealer: bj.aiRole === 'dealer' ? 'ai' : 'player',
       round: bj.round,
       bet: bj.bet,
@@ -2917,21 +2923,21 @@ export class CasinoWorld implements World {
       estimateNotes = `\n${mt.winRateEstimateHand(applied.handPredicted, applied.handActual)}\n${mt.winRateEstimateMatch(applied.stats.samples, applied.matchPredicted, applied.matchActual)}`;
     }
     recordHand(this.state!, record);
-    // AI 个人牌局档案:只记 AI 当闲家有决策的手(庄家由引擎按死规则打,不算 AI 的决策)。
-    if (playerIsIdler && strategySteps.length) {
-      this.rememberSelfReview((archive) => addBlackjackReview(archive, {
-        at: record.at,
-        delta,
-        decisions: strategySteps.length,
-        matched: strategyMatched,
-        deviations: strategyDeviations.map((step) => ({ kind: step.kind, total: step.total, up: step.up, action: step.action, base: step.base, code: step.code })),
-        estimates: estimateSamples.map((sample) => ({ predicted: sample.predicted, actual: sample.actual })),
-      }));
-    }
+    const review: SelfReviewEntry | undefined = playerIsIdler && strategySteps.length
+      ? { game: 'blackjack', record: {
+          settlementId,
+          at: record.at,
+          delta,
+          decisions: strategySteps.length,
+          matched: strategyMatched,
+          deviations: strategyDeviations.map((step) => ({ kind: step.kind, total: step.total, up: step.up, action: step.action, base: step.base, code: step.code })),
+          estimates: estimateSamples.map((sample) => ({ predicted: sample.predicted, actual: sample.actual })),
+        } }
+      : undefined;
     bj.phase = 'betting';
     bj.round++;
     bj.bet = 0;
-    this.save();
+    this.persistSettlement(settlementId, review);
     this.broadcast();
     const handsText = handViews
       .map((h) => `${h.cards.join(' ')}(${mt[OUTCOME_KEYS[h.outcome]]})`)
@@ -3104,10 +3110,34 @@ export class CasinoWorld implements World {
     return this.selfReviewCache;
   }
 
-  private rememberSelfReview(mutate: (archive: SelfReviewArchive) => void): void {
-    const archive = this.selfReviewArchive();
-    mutate(archive);
-    saveSelfReview(this.opts.dataDir, archive);
+  /** 桌面存档先持有事务，再幂等补写复盘，最后清掉事务标记。 */
+  private flushPendingSettlement(): void {
+    const state = this.state;
+    const pending = state?.pendingSettlement;
+    if (!state || !pending) return;
+    // 先确保结算后的桌面与恢复事务已经落盘，再动独立复盘文件。
+    this.save();
+    if (pending.review) {
+      const archive = structuredClone(this.selfReviewArchive());
+      if (appendSelfReviewOnce(archive, pending.review)) {
+        saveSelfReview(this.opts.dataDir, archive);
+        this.selfReviewCache = archive;
+      }
+    }
+    delete state.pendingSettlement;
+    try {
+      this.save();
+    } catch (error) {
+      state.pendingSettlement = pending;
+      throw error;
+    }
+  }
+
+  private persistSettlement(settlementId: string, review?: SelfReviewEntry): void {
+    const state = this.state!;
+    if (state.pendingSettlement) throw new Error('上一笔结算尚未完成持久化恢复。');
+    state.pendingSettlement = { settlementId, ...(review ? { review } : {}) };
+    this.flushPendingSettlement();
   }
 
   /** 近况行:从跨场自我记录汇总的近期事实(只给数字与最常见偏离,无记录返回空串)。 */
@@ -3299,6 +3329,7 @@ export class CasinoWorld implements World {
     const mt = this.mt();
     const state = this.state!;
     const om = state.oldmaid!;
+    const settlementId = globalThis.crypto.randomUUID();
     om.winner = winner;
     om.score[winner]++;
     // 终局亮牌:公布开局藏起的那张;输家手里剩的正是它同点的落单鬼牌(输家只剩一张时点名)。
@@ -3309,6 +3340,7 @@ export class CasinoWorld implements World {
     om.pendingEstimate = undefined;
     const actual = winner === 'ai' ? 1 : 0;
     const record: OldMaidRecord = {
+      settlementId,
       at: nowIso(this.opts.timezone),
       draws: 0,
       discardPairs: om.discards.length,
@@ -3323,14 +3355,15 @@ export class CasinoWorld implements World {
       estimateNote = `\n${applied.note}`;
     }
     recordOldMaid(state, record);
-    this.rememberSelfReview((archive) => addOldMaidReview(archive, {
+    const review: SelfReviewEntry = { game: 'oldmaid', record: {
+      settlementId,
       at: record.at,
       winner: record.winner,
       ...(record.estimate ? { estimate: { predicted: record.estimate.predicted, actual: record.estimate.actual } } : {}),
-    }));
+    } };
     // 终局不退场:game 保持 'oldmaid',winner 非 null 即终局态——牌面留在桌上,
     // 面板在桌中央给「再来一局 / 返回主菜单」;winner 非 null 的局不算挂起、不可续局。
-    this.save();
+    this.persistSettlement(settlementId, review);
     this.broadcast();
     const line = mt.oldMaidEndLine(
       winner === 'ai' ? mt.matchYouWin : mt.matchOwnerWins,
@@ -3890,6 +3923,7 @@ export class CasinoWorld implements World {
     const state = this.state!;
     const h = state.holdem;
     if (!h) return mt.returnedToLobby;
+    const settlementId = globalThis.crypto.randomUUID();
     // 划转只动"已成交"部分:双方投入不等(短筹码全押)时,高出的部分从未被跟、本来就没动账,
     // 自然留在原主——因此赢家净得 = min(双方投入);平分时双方各收回自己的成交额,净 0
     // (两人桌成交池必为偶数,不存在奇数筹码问题)。归档底池同样按成交口径记录。
@@ -3923,6 +3957,7 @@ export class CasinoWorld implements World {
     h.pendingEstimate = undefined;
     const actualEstimate = winner === 'ai' ? 1 : winner === 'split' ? 0.5 : 0;
     const record: HoldemRecord = {
+      settlementId,
       at: nowIso(this.opts.timezone),
       round: h.round,
       winner,
@@ -3944,7 +3979,8 @@ export class CasinoWorld implements World {
       estimateNote = `\n${mt.winRateEstimateHand(applied.handPredicted, applied.handActual)}\n${mt.winRateEstimateMatch(applied.stats.samples, applied.matchPredicted, applied.matchActual)}`;
     }
     recordHoldem(state, record);
-    this.rememberSelfReview((archive) => addHoldemReview(archive, {
+    const review: SelfReviewEntry = { game: 'holdem', record: {
+      settlementId,
       at: record.at,
       round: record.round,
       winner: record.winner,
@@ -3952,15 +3988,18 @@ export class CasinoWorld implements World {
       pot: record.pot,
       delta: record.delta,
       ...(record.estimate ? { estimate: { predicted: record.estimate.predicted, actual: record.estimate.actual } } : {}),
-    }));
-    this.save();
-    this.broadcast();
+    } };
+    const matchOver = Boolean(h.handLimit && h.round >= h.handLimit);
+    if (matchOver) h.matchOver = true;
     const winnerLabel = winner === 'ai' ? mt.holdemYouWinPot : winner === 'player' ? mt.holdemOwnerWinsPot : mt.holdemSplitPot;
     const deltaText = `${deltaAi >= 0 ? '+' : ''}${deltaAi}`;
     const board = formatHand(h.community).join(' ') || '—';
     const line = (by === 'fold'
       ? mt.holdemResultFold(h.round, winnerLabel, pot, deltaText, state.ai.chips, state.player.chips, board)
       : mt.holdemResultShowdown(h.round, madeAi, madePlayer, board, winnerLabel, pot, deltaText, state.ai.chips, state.player.chips)) + estimateNote;
+    const finalLine = matchOver ? mt.holdemMatchOver(h.round, state.ai.chips, state.player.chips) : '';
+    this.persistSettlement(settlementId, review);
+    this.broadcast();
     void this.host?.pushEvent({
       type: 'holdem.result',
       ts: nowIso(this.opts.timezone),
@@ -3969,12 +4008,7 @@ export class CasinoWorld implements World {
       senderKey: this.id,
       text: line,
     }, { trigger: 'flush' });
-    // 打满开局设定的手数:本场到此结束,不再发下一手。
-    if (h.handLimit && h.round >= h.handLimit) {
-      h.matchOver = true;
-      this.save();
-      this.broadcast();
-      const finalLine = mt.holdemMatchOver(h.round, state.ai.chips, state.player.chips);
+    if (matchOver) {
       void this.host?.pushEvent({
         type: 'holdem.result',
         ts: nowIso(this.opts.timezone),
@@ -4027,7 +4061,7 @@ export class CasinoWorld implements World {
   }
 
   /** 发一局:整副 48 张洗匀,双方手牌各 8 + 场牌 8 + 山札 24;场牌 4 张同月即流局重发(上限 10 次)。 */
-  private dealHanafudaRound(): void {
+  private dealHanafudaRound(persist = true): void {
     const mt = this.mt();
     const state = this.state!;
     const h = state.hanafuda!;
@@ -4067,8 +4101,14 @@ export class CasinoWorld implements World {
     h.field = deck.slice(16, 24);
     h.deck = deck.slice(24);
     h.phase = 'playHand';
-    this.save();
-    this.broadcast();
+    if (persist) {
+      this.save();
+      this.broadcast();
+    }
+    if (persist) this.announceHanafudaRound(h, mt);
+  }
+
+  private announceHanafudaRound(h: HanafudaState, mt: ModelText): void {
     void this.host?.pushEvent({
       type: 'hanafuda.action',
       ts: nowIso(this.opts.timezone),
@@ -4301,6 +4341,7 @@ export class CasinoWorld implements World {
     // 七文翻倍按"役分本身"判定(通行口径),こいこい翻倍独立相乘——不互相放大。
     const base = evaluateYaku(this.hanafudaCollectAll(h, who), this.hanafudaYakuOpts()).total;
     const score = hanafudaPayout(base, this.opts.cfg.hanafudaSevenDouble, oppKoikoi).total;
+    const settlementId = globalThis.crypto.randomUUID();
     h.winner = who;
     // 文差划转(settle 模型):收手者赢文,对方同额筹码划出。
     if (who === 'ai') {
@@ -4314,6 +4355,7 @@ export class CasinoWorld implements World {
     h.pendingEstimate = undefined;
     const actual = who === 'ai' ? 1 : 0;
     const record: HanafudaRecord = {
+      settlementId,
       at: nowIso(this.opts.timezone),
       round: h.round,
       winner: who,
@@ -4329,17 +4371,21 @@ export class CasinoWorld implements World {
       estimateNote = `\n${applied.note}`;
     }
     recordHanafuda(state, record);
-    this.rememberSelfReview((archive) => addHanafudaReview(archive, {
+    const review: SelfReviewEntry = { game: 'hanafuda', record: {
+      settlementId,
       at: record.at,
       round: record.round,
       winner: record.winner,
       aiScore: record.aiScore,
       playerScore: record.playerScore,
       ...(record.estimate ? { estimate: { predicted: record.estimate.predicted, actual: record.estimate.actual } } : {}),
-    }));
-    this.hanafudaAdvance(h, who, score, 'stop');
+    } };
+    this.hanafudaAdvance(h, who, score, 'stop', false);
     const winnerLabel = who === 'ai' ? mt.matchYouWin : mt.matchOwnerWins;
-    const resultText = mt.hanafudaRoundResult(h.round, winnerLabel, score, h.matchScores.ai, h.matchScores.player, state.ai.chips, state.player.chips) + estimateNote;
+    const resultText = mt.hanafudaRoundResult(record.round, winnerLabel, score, h.matchScores.ai, h.matchScores.player, state.ai.chips, state.player.chips) + estimateNote;
+    this.persistSettlement(settlementId, review);
+    this.broadcast();
+    if (h.round > record.round) this.announceHanafudaRound(h, mt);
     void this.host?.pushEvent({
       type: 'hanafuda.result',
       ts: nowIso(this.opts.timezone),
@@ -4352,7 +4398,7 @@ export class CasinoWorld implements World {
   }
 
   /** 局后推进:累计文、够局数收束整场,否则下一局(先手轮换)。 */
-  private hanafudaAdvance(h: HanafudaState, who: 'ai' | 'player', score: number, by: 'stop' | 'draw'): void {
+  private hanafudaAdvance(h: HanafudaState, who: 'ai' | 'player', score: number, by: 'stop' | 'draw', persist = true): void {
     if (by === 'stop') {
       if (who === 'ai') h.matchScores.ai += score;
       else h.matchScores.player += score;
@@ -4364,10 +4410,12 @@ export class CasinoWorld implements World {
       h.finalWinner = h.matchScores.ai > h.matchScores.player ? 'ai'
         : h.matchScores.player > h.matchScores.ai ? 'player' : 'draw';
     } else {
-      this.dealHanafudaRound();
+      this.dealHanafudaRound(persist);
     }
-    this.save();
-    this.broadcast();
+    if (persist) {
+      this.save();
+      this.broadcast();
+    }
   }
 
   /** 流局:双方 0 文,进下一局或收束整场。 */
@@ -4375,11 +4423,13 @@ export class CasinoWorld implements World {
     const mt = this.mt();
     const state = this.state!;
     const h = state.hanafuda!;
+    const settlementId = globalThis.crypto.randomUUID();
     h.winner = 'draw';
     const predicted = h.pendingEstimate;
     h.pendingEstimate = undefined;
     const actual = 0.5;
     const record: HanafudaRecord = {
+      settlementId,
       at: nowIso(this.opts.timezone),
       round: h.round,
       winner: 'draw',
@@ -4395,16 +4445,20 @@ export class CasinoWorld implements World {
       estimateNote = `\n${applied.note}`;
     }
     recordHanafuda(state, record);
-    this.rememberSelfReview((archive) => addHanafudaReview(archive, {
+    const review: SelfReviewEntry = { game: 'hanafuda', record: {
+      settlementId,
       at: record.at,
       round: record.round,
       winner: record.winner,
       aiScore: record.aiScore,
       playerScore: record.playerScore,
       ...(record.estimate ? { estimate: { predicted: record.estimate.predicted, actual: record.estimate.actual } } : {}),
-    }));
-    this.hanafudaAdvance(h, 'player', 0, 'draw');
-    const line = mt.hanafudaDrawResult(h.round, h.matchOver ? 1 : 0) + estimateNote;
+    } };
+    this.hanafudaAdvance(h, 'player', 0, 'draw', false);
+    const line = mt.hanafudaDrawResult(record.round, h.matchOver ? 1 : 0) + estimateNote;
+    this.persistSettlement(settlementId, review);
+    this.broadcast();
+    if (h.round > record.round) this.announceHanafudaRound(h, mt);
     void this.host?.pushEvent({
       type: 'hanafuda.result',
       ts: nowIso(this.opts.timezone),
@@ -4474,6 +4528,7 @@ export class CasinoWorld implements World {
   private async handleInvoke(panel: string, method: string, args: unknown[]): Promise<unknown> {
     if (panel !== 'table') throw new Error(`unknown panel ${panel}`);
     if (!this.state) this.state = loadTable(this.opts.dataDir) ?? newTable(this.opts.cfg.startChips);
+    this.flushPendingSettlement();
     if (method === 'state') return this.snapshot();
     if (method === 'history') return { history: this.state.blackjack?.history ?? [], matches: this.matches };
     if (method === 'online') return this.onlineSnapshot();

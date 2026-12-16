@@ -25,6 +25,8 @@ export interface ReviewDeviation {
 }
 
 export interface BlackjackReview {
+  /** 对应桌面结算事务；旧记录没有此字段。 */
+  settlementId?: string;
   at: string;
   /** 本手从 AI 视角的净筹码变化(含保险)。 */
   delta: number;
@@ -37,6 +39,8 @@ export interface BlackjackReview {
 }
 
 export interface HoldemReview {
+  /** 对应桌面结算事务；旧记录没有此字段。 */
+  settlementId?: string;
   at: string;
   round: number;
   winner: 'ai' | 'player' | 'split';
@@ -48,12 +52,16 @@ export interface HoldemReview {
 }
 
 export interface OldMaidReview {
+  /** 对应桌面结算事务；旧记录没有此字段。 */
+  settlementId?: string;
   at: string;
   winner: 'ai' | 'player';
   estimate?: ReviewEstimate;
 }
 
 export interface HanafudaReview {
+  /** 对应桌面结算事务；旧记录没有此字段。 */
+  settlementId?: string;
   at: string;
   round: number;
   winner: 'ai' | 'player' | 'draw';
@@ -64,6 +72,8 @@ export interface HanafudaReview {
 }
 
 export interface ItembReview {
+  /** 对应桌面结算事务；旧记录没有此字段。 */
+  settlementId?: string;
   at: string;
   round: number;
   winner: 'ai' | 'player' | 'carry';
@@ -79,6 +89,13 @@ export interface SelfReviewArchive {
   hanafuda: HanafudaReview[];
   itemb: ItembReview[];
 }
+
+export type SelfReviewEntry =
+  | { game: 'blackjack'; record: BlackjackReview }
+  | { game: 'holdem'; record: HoldemReview }
+  | { game: 'oldmaid'; record: OldMaidReview }
+  | { game: 'hanafuda'; record: HanafudaReview }
+  | { game: 'itemb'; record: ItembReview };
 
 /** 各玩法滚动保留的最近记录数(新的在前)。 */
 export const SELF_REVIEW_LIMITS = { blackjack: 100, holdem: 100, oldmaid: 60, hanafuda: 100, itemb: 100 } as const;
@@ -139,6 +156,21 @@ export function addHanafudaReview(archive: SelfReviewArchive, record: HanafudaRe
 
 export function addItembReview(archive: SelfReviewArchive, record: ItembReview): void {
   pushCapped(archive.itemb, record, SELF_REVIEW_LIMITS.itemb);
+}
+
+/** 将待恢复的复盘记录按结算 ID 幂等写入；无复盘内容的结算只需清理事务。 */
+export function appendSelfReviewOnce(archive: SelfReviewArchive, entry: SelfReviewEntry): boolean {
+  const { record } = entry;
+  if ('settlementId' in record && record.settlementId
+    && archive[entry.game].some((saved) => saved?.settlementId === record.settlementId)) return false;
+  switch (entry.game) {
+    case 'blackjack': addBlackjackReview(archive, entry.record); break;
+    case 'holdem': addHoldemReview(archive, entry.record); break;
+    case 'oldmaid': addOldMaidReview(archive, entry.record); break;
+    case 'hanafuda': addHanafudaReview(archive, entry.record); break;
+    case 'itemb': addItembReview(archive, entry.record); break;
+  }
+  return true;
 }
 
 /** 自估校准摘要:百分比四舍五入到整数(0–100)。 */

@@ -78,6 +78,8 @@ export interface IBSeat {
 export interface IBOffer { item: ItemId; price: number }
 
 export interface IBResult {
+  /** 本局结算事务 ID；旧存档记录没有此字段。 */
+  settlementId?: string;
   at: string;
   round: number;
   banker: Side;

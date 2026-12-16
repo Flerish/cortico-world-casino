@@ -6,6 +6,7 @@ import { formatCard } from './cards.ts';
 import type { HanaCard } from './hanafuda.ts';
 import type { ItemBlackjackState } from './item-blackjack.ts';
 import type { StrategyStep } from './blackjack-coach.ts';
+import type { SelfReviewEntry } from './self-review.ts';
 
 /** 庄闲角色(21 点);AI 与玩家各执一个,互为对家。庄家是机械的银行,按固定规则自动打。 */
 export type Role = 'dealer' | 'player';
@@ -38,6 +39,8 @@ export interface SeatState {
 }
 
 export interface HandRecord {
+  /** 本手结算事务 ID；旧存档记录没有此字段。 */
+  settlementId?: string;
   dealer: 'ai' | 'player';
   round: number;
   bet: number;
@@ -100,6 +103,8 @@ export interface OldMaidState {
 }
 
 export interface OldMaidRecord {
+  /** 本局结算事务 ID；旧存档记录没有此字段。 */
+  settlementId?: string;
   at: string;
   /** 本局抽牌总次数(双方)。 */
   draws: number;
@@ -173,6 +178,8 @@ export interface HoldemState {
 }
 
 export interface HoldemRecord {
+  /** 本手结算事务 ID；旧存档记录没有此字段。 */
+  settlementId?: string;
   at: string;
   round: number;
   winner: 'ai' | 'player' | 'split';
@@ -202,6 +209,8 @@ export interface HanafudaCollect {
 }
 
 export interface HanafudaRecord {
+  /** 本局结算事务 ID；旧存档记录没有此字段。 */
+  settlementId?: string;
   at: string;
   round: number;
   winner: 'ai' | 'player' | 'draw';
@@ -262,6 +271,12 @@ export interface HanafudaState {
   history: HanafudaRecord[];
 }
 
+export interface PendingSettlement {
+  /** 由本次结算生成；桌面文件是事务恢复锚点。 */
+  settlementId: string;
+  review?: SelfReviewEntry;
+}
+
 export interface TableState {
   /** 每次写盘 +1;面板据此丢弃旧帧。 */
   version: number;
@@ -281,6 +296,8 @@ export interface TableState {
   gameSeats: Partial<Record<'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb', { ai: SeatState; player: SeatState }>>;
   /** 全局 ai/player 座位属于哪个游戏(筹码按游戏分开计的归属标记)。 */
   seatsOwner: 'blackjack' | 'oldmaid' | 'holdem' | 'hanafuda' | 'itemb' | null;
+  /** 结算已写入桌面但个人复盘或事务清理尚未完成时的恢复记录。旧存档缺省为空。 */
+  pendingSettlement?: PendingSettlement;
 }
 
 export function newSeat(startChips: number): SeatState {
