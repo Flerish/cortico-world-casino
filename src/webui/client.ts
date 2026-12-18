@@ -14,6 +14,21 @@ import { holdemBettingRange } from '../games/holdem/rules.ts';
 import { itemDef, type ItemId } from '../item-blackjack.ts';
 
 import type { SeatView, HanafudaCollectView, PanelSnapshot as Snapshot } from '../panel-types.ts';
+// 场景与图标素材:esbuild 的 dataurl loader 内联成 data URI,面板不依赖外部文件。
+import tableFeltUrl from './assets/table-felt.jpg';
+import lobbyHeroUrl from './assets/lobby-hero.jpg';
+import iconLocalUrl from './assets/icon-local.jpg';
+import iconOnlineUrl from './assets/icon-online.jpg';
+
+/** 装饰性图片:统一走 <img>,禁用拖拽,alt 留空避免读屏重复朗读旁边的标题。 */
+function decoImg(url: string, className: string): HTMLImageElement {
+  const img = document.createElement('img');
+  img.src = url;
+  img.className = className;
+  img.alt = '';
+  img.draggable = false;
+  return img;
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -160,11 +175,13 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     .casino-wrap { max-width: 560px; margin: 0 auto; position: relative; }
     .casino-topbar { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; gap: 8px; flex-wrap: wrap; }
     .topbar-left { display: flex; align-items: center; gap: 8px; }
-    .casino-title { font-weight: 700; font-size: 15px; }
-    .casino-round { opacity: .7; font-size: 12px; }
-    .rules-btn { border: 1px solid rgba(0,0,0,.25); background: #efe9d8; border-radius: 999px;
-      padding: 3px 12px; font-size: 12px; cursor: pointer; font-weight: 600; flex: none;
-      color: #26200e; }
+    .casino-title { font-weight: 800; font-size: 15px; letter-spacing: 1px; }
+    .casino-round { opacity: .75; font-size: 12px; }
+    .rules-btn { border: 1px solid rgba(0,0,0,.28); background: linear-gradient(180deg, #f8f2e1, #e2dac2);
+      border-radius: 999px; padding: 3px 12px; font-size: 12px; cursor: pointer; font-weight: 600; flex: none;
+      color: #26200e; box-shadow: 0 1px 4px rgba(0,0,0,.22), inset 0 1px rgba(255,255,255,.7);
+      transition: filter .12s ease, transform .1s ease; }
+    .rules-btn:hover { filter: brightness(1.06); transform: translateY(-1px); }
     .rules-overlay { position: absolute; inset: 0; background: rgba(8,12,9,.74); z-index: 6;
       display: flex; align-items: flex-start; justify-content: center; padding: 16px; overflow: auto;
       border-radius: 12px; }
@@ -192,13 +209,16 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       border-radius: 8px; padding: 6px 9px; }
     .rules-close { margin-top: 10px; width: 100%; padding: 8px; border-radius: 8px;
       border: 1px solid rgba(0,0,0,.25); background: #c8a44a; font-weight: 700; cursor: pointer; }
-    .felt { border-radius: 16px; border: 7px solid #4a3220; background:
+    /* 牌桌:月色呢面素材打底 + 压暗蒙层保证文字对比;素材加载失败时退回纯 CSS 渐变。 */
+    .felt { border-radius: 16px; border: 7px solid #3d2717; background:
+      linear-gradient(180deg, rgba(8,26,18,.26) 0%, rgba(4,14,10,.44) 100%), url(${tableFeltUrl}) center / cover no-repeat,
       radial-gradient(ellipse at 50% 38%, #208652 0%, #14603a 55%, #0c4527 100%);
-      box-shadow: inset 0 0 46px rgba(0,0,0,.5), 0 3px 10px rgba(0,0,0,.25);
+      box-shadow: inset 0 0 0 1px rgba(240,212,122,.24), inset 0 0 60px rgba(0,0,0,.5), 0 4px 14px rgba(0,0,0,.32);
       padding: 14px 14px 12px; color: #f4efe2; }
     .seat { display: flex; flex-direction: column; align-items: center; gap: 6px; }
     .seat-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
-    .seat-role { background: rgba(0,0,0,.32); padding: 1px 9px; border-radius: 999px; font-size: 11px; }
+    .seat-role { background: rgba(0,0,0,.36); border: 1px solid rgba(240,212,122,.28); padding: 1px 9px;
+      border-radius: 999px; font-size: 11px; }
     .seatstats { font-size: 11px; opacity: .7; }
     .hands { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
     .hand { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 5px 7px;
@@ -206,24 +226,25 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     .hand.active { border-color: rgba(244,239,226,.65); background: rgba(0,0,0,.18); }
     .cards { display: flex; gap: 7px; min-height: 76px; align-items: center; flex-wrap: wrap; justify-content: center; }
     .pcard { width: 52px; height: 73px; border-radius: 6px; position: relative; flex: none; overflow: hidden;
-      background: #14120d; box-shadow: 0 2px 5px rgba(0,0,0,.45); }
+      background: #14120d; box-shadow: 0 2px 6px rgba(0,0,0,.5), 0 0 0 1px rgba(0,0,0,.3); }
     .pcard.pickable { cursor: pointer; transition: transform .12s ease, box-shadow .12s ease; }
     .pcard.pickable:hover { transform: translateY(-6px); box-shadow: 0 6px 12px rgba(0,0,0,.55);
       outline: 2px solid rgba(244,239,226,.75); }
     .cardimg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; display: block; }
     .idx { position: absolute; top: 3px; left: 5px; line-height: 1; text-align: center;
-      text-shadow: 0 1px 0 rgba(255,255,255,.45); }
+      text-shadow: 0 1px 0 rgba(255,255,255,.5); }
     .idx-flip { top: auto; left: auto; bottom: 3px; right: 5px; transform: rotate(180deg); }
-    .idx-rank { font-size: 13px; font-weight: 800; font-family: Georgia, 'Times New Roman', serif; }
-    .idx-suit { font-size: 10px; }
+    .idx-rank { font-size: 14px; font-weight: 800; font-family: Georgia, 'Times New Roman', serif; letter-spacing: -.5px; }
+    .idx-suit { font-size: 11px; }
     .idx-black { color: #1d2f55; } .idx-red { color: #a52a35; }
     .pip { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-      font-size: 28px; text-shadow: 0 1px 0 rgba(255,255,255,.45); }
+      font-size: 30px; text-shadow: 0 1px 0 rgba(255,255,255,.5); }
     .pcard.joker { }
-    .total-pill { background: rgba(0,0,0,.34); border-radius: 999px; padding: 2px 12px; font-size: 12px; }
+    .total-pill { background: rgba(0,0,0,.38); border: 1px solid rgba(244,239,226,.22); border-radius: 999px;
+      padding: 2px 12px; font-size: 12px; }
     .pot { display: flex; justify-content: center; margin: 10px 0; }
-    .pot-inner { background: rgba(0,0,0,.30); border: 1px dashed rgba(244,239,226,.45); border-radius: 12px;
-      padding: 5px 20px; font-size: 12px; text-align: center; }
+    .pot-inner { background: rgba(0,0,0,.36); border: 1px solid rgba(240,212,122,.42); border-radius: 12px;
+      padding: 5px 20px; font-size: 12px; text-align: center; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
     .pot-num { font-size: 17px; font-weight: 700; }
     .banner { border-radius: 10px; padding: 8px 12px; margin: 10px 0; font-size: 13px; display: flex;
       justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -244,13 +265,30 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     .delta.up { color: #9fe6bd; } .delta.down { color: #f0b9c4; }
     .btnrow { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
     .btnrow button { flex: 1 1 100px; padding: 10px 6px; font-size: 14px; border-radius: 9px;
-      border: 1px solid rgba(0,0,0,.25); background: #efe9d8; cursor: pointer; font-weight: 600;
-      color: #26200e; }
+      border: 1px solid rgba(0,0,0,.28); background: linear-gradient(180deg, #f8f2e1, #e2dac2); cursor: pointer;
+      font-weight: 600; color: #26200e; box-shadow: 0 2px 5px rgba(0,0,0,.28), inset 0 1px rgba(255,255,255,.75);
+      transition: transform .1s ease, filter .12s ease, box-shadow .12s ease; }
+    .btnrow button:hover:not(:disabled) { filter: brightness(1.06); transform: translateY(-1px);
+      box-shadow: 0 4px 10px rgba(0,0,0,.34), inset 0 1px rgba(255,255,255,.75); }
+    .btnrow button:active:not(:disabled) { transform: translateY(1px); box-shadow: 0 1px 3px rgba(0,0,0,.3); }
     .btnrow button:disabled { opacity: .45; cursor: default; }
-    .btnrow button.primary { background: #c8a44a; color: #26200e; }
-    .btnrow button.danger { background: #b34355; color: #fff; }
+    .btnrow button.primary { background: linear-gradient(180deg, #e4c36b, #be973a); color: #26200e;
+      border-color: rgba(0,0,0,.32); }
+    .btnrow button.danger { background: linear-gradient(180deg, #cb5868, #a73747); color: #fff; }
+    .btnrow button:focus-visible, .rules-btn:focus-visible { outline: 2px solid #f0d47a; outline-offset: 2px; }
     .lobby { padding: 18px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
     .lobby-head { text-align: center; margin-bottom: 2px; flex: none; }
+    /* 大厅横幅:月夜牌室插画,标题压在图片下缘;图片加载失败时只剩文字也不影响操作。 */
+    .lobby-hero { position: relative; flex: none; border-radius: 14px; overflow: hidden;
+      border: 1px solid rgba(240,212,122,.38); box-shadow: 0 6px 18px rgba(0,0,0,.45); }
+    .lobby-hero img { display: block; width: 100%; height: 172px; object-fit: cover; object-position: center 40%; }
+    .lobby-hero::after { content: ''; position: absolute; inset: 0; pointer-events: none;
+      background: linear-gradient(180deg, rgba(4,10,8,.04) 0%, rgba(4,10,8,.28) 50%, rgba(4,10,8,.9) 100%); }
+    .lobby-hero .lobby-head { position: absolute; z-index: 1; left: 14px; right: 14px; bottom: 10px;
+      text-align: left; margin: 0; }
+    .lobby-hero .lobby-suits { font-size: 14px; letter-spacing: 8px; text-indent: 0; }
+    .lobby-hero .lobby-title { text-shadow: 0 2px 8px rgba(0,0,0,.75); }
+    .lobby-hero .lobby-sub { opacity: .9; text-shadow: 0 1px 4px rgba(0,0,0,.75); }
     .lobby-search { flex: none; display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,.30);
       border: 1px solid rgba(244,239,226,.20); border-radius: 999px; padding: 7px 14px; }
     .lobby-search:focus-within { border-color: rgba(244,239,226,.55); }
@@ -262,7 +300,9 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       gap: 10px; padding-right: 2px; max-height: 52vh; }
     .lobby-empty { text-align: center; font-size: 12px; opacity: .6; padding: 14px 0; }
     .mode-grid { display: flex; flex-direction: column; gap: 10px; }
-    .mode-icon { font-size: 34px; width: 64px; text-align: center; flex: none; }
+    .mode-icon { width: 64px; height: 64px; flex: none; border-radius: 15px; overflow: hidden;
+      box-shadow: 0 3px 10px rgba(0,0,0,.45); }
+    .mode-icon img { display: block; width: 100%; height: 100%; object-fit: cover; }
     .lobby-backrow { flex: none; display: flex; }
     .wip { text-align: center; padding: 34px 16px; }
     .wip-icon { font-size: 40px; }
@@ -305,11 +345,11 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
     .lobby-suits .ls-red { color: #f0a3a3; }
     .lobby-title { font-size: 20px; font-weight: 800; letter-spacing: 3px; margin-top: 3px; }
     .lobby-sub { font-size: 12px; opacity: .7; margin-top: 2px; }
-    .game-card { display: flex; gap: 12px; align-items: center; background: rgba(0,0,0,.30);
-      border: 1px solid rgba(244,239,226,.20); border-radius: 12px; padding: 10px 12px;
+    .game-card { display: flex; gap: 12px; align-items: center; background: rgba(0,0,0,.36);
+      border: 1px solid rgba(240,212,122,.26); border-radius: 12px; padding: 10px 12px;
       transition: border-color .15s ease, transform .15s ease, box-shadow .15s ease; }
-    .game-card:hover { border-color: rgba(244,239,226,.55); transform: translateY(-2px);
-      box-shadow: 0 6px 16px rgba(0,0,0,.4); }
+    .game-card:hover { border-color: rgba(240,212,122,.62); transform: translateY(-2px);
+      box-shadow: 0 6px 16px rgba(0,0,0,.42); }
     .lobby-cards { min-height: 0; gap: 5px; flex: none; width: 109px; justify-content: center; }
     .game-card .pcard { width: 33px; height: 46px; border-radius: 4px; }
     .game-card .idx { top: 2px; left: 3px; }
@@ -328,7 +368,8 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       font-size: 20px; border-radius: 4px; background: rgba(244,239,226,.12); color: #f4efe2; }
     .ib-table { position: relative; isolation: isolate; display: flex; flex-direction: column; gap: 12px; align-items: stretch; padding: 14px 12px 12px;
       border: 1px solid rgba(236,207,139,.5); border-radius: 20px; overflow: hidden;
-      background: radial-gradient(ellipse at 50% 48%, rgba(38,139,83,.9) 0%, rgba(20,96,58,.96) 60%, rgba(10,61,38,.98) 100%);
+      background: linear-gradient(160deg, rgba(74,48,10,.34), rgba(6,20,14,.5)), url(${tableFeltUrl}) center / cover no-repeat,
+        radial-gradient(ellipse at 50% 48%, rgba(38,139,83,.9) 0%, rgba(20,96,58,.96) 60%, rgba(10,61,38,.98) 100%);
       box-shadow: inset 0 0 44px rgba(0,0,0,.3), 0 5px 16px rgba(0,0,0,.22); }
     .ib-table::before { content: ''; position: absolute; z-index: -1; inset: 8px; border: 1px solid rgba(240,212,122,.2); border-radius: 14px; pointer-events: none; }
     .ib-head { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; color: #d8d2bf; font-size: 12px; }
@@ -482,12 +523,17 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       background: rgba(0,0,0,.3); color: #f4efe2; }
     .betbuild .chip { cursor: pointer; }
     .chip { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px;
-      border-radius: 999px; font-size: 11px; font-weight: 800; color: #fff;
-      box-shadow: 0 2px 4px rgba(0,0,0,.4), inset 0 0 0 3px rgba(255,255,255,.35); }
+      border-radius: 999px; font-size: 11px; font-weight: 800; color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,.6);
+      box-shadow: 0 3px 6px rgba(0,0,0,.45), inset 0 0 0 3px rgba(255,255,255,.4), inset 0 0 0 6px rgba(0,0,0,.16),
+        inset 0 7px 10px rgba(255,255,255,.16); }
     .chipbox { text-align: center; font-size: 11px; }
     .chipbox-label { display: block; margin-bottom: 3px; opacity: .85; }
-    .chip.chip-red { background: #b34355; } .chip.chip-blue { background: #3565a8; } .chip.chip-gold { background: #c8a44a; }
-    .chip.chip-green { background: #2c7a4b; } .chip.chip-black { background: #2a2822; } .chip.chip-dark { background: #4c4636; }
+    .chip.chip-red { background: radial-gradient(circle at 35% 28%, #d66572, #a83546 72%); }
+    .chip.chip-blue { background: radial-gradient(circle at 35% 28%, #5d92d4, #2c5490 72%); }
+    .chip.chip-gold { background: radial-gradient(circle at 35% 28%, #edd28c, #b8902f 72%); }
+    .chip.chip-green { background: radial-gradient(circle at 35% 28%, #4aab76, #226a40 72%); }
+    .chip.chip-black { background: radial-gradient(circle at 35% 28%, #5c584e, #24221c 72%); }
+    .chip.chip-dark { background: radial-gradient(circle at 35% 28%, #706851, #3d382b 72%); }
     /* 场中的筹码堆:按面额叠柱,上下重叠只露边,顶枚全显。 */
     .chipstack { display: flex; gap: 7px; align-items: flex-end; }
     .chipcol { display: flex; flex-direction: column-reverse; align-items: center; }
@@ -532,6 +578,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       .casino-wrap { max-width: 100%; }
       .felt { padding: 10px 8px; border-width: 5px; }
       .lobby { padding: 12px 10px; }
+      .lobby-hero img { height: 138px; }
       .game-card { flex-wrap: wrap; }
       .lobby-cards { width: auto; }
       .pcard { width: 44px; height: 62px; }
@@ -644,15 +691,19 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
         suits.append(el('span', i % 2 === 0 ? 'ls-black' : 'ls-red', suit));
       }
       head.append(suits, el('div', 'lobby-title', T.title), el('div', 'lobby-sub', T.modeMenu.subtitle));
-      felt.append(head);
+      const hero = el('div', 'lobby-hero');
+      hero.append(decoImg(lobbyHeroUrl, 'lobby-hero-img'), head);
+      felt.append(hero);
       const grid = el('div', 'mode-grid');
       const modes: Array<{ icon: string; title: string; tag: string; desc: string; btn: string; primary: boolean; go: 'local' | 'online' }> = [
-        { icon: '🎴', title: T.modeMenu.localTitle, tag: T.modeMenu.localTag, desc: T.modeMenu.localDesc, btn: T.modeMenu.localBtn, primary: true, go: 'local' },
-        { icon: '🌐', title: T.modeMenu.onlineTitle, tag: T.modeMenu.onlineTag, desc: T.modeMenu.onlineDesc, btn: T.modeMenu.onlineBtn, primary: false, go: 'online' },
+        { icon: iconLocalUrl, title: T.modeMenu.localTitle, tag: T.modeMenu.localTag, desc: T.modeMenu.localDesc, btn: T.modeMenu.localBtn, primary: true, go: 'local' },
+        { icon: iconOnlineUrl, title: T.modeMenu.onlineTitle, tag: T.modeMenu.onlineTag, desc: T.modeMenu.onlineDesc, btn: T.modeMenu.onlineBtn, primary: false, go: 'online' },
       ];
       for (const m of modes) {
         const card = el('div', 'game-card');
-        card.append(el('div', 'mode-icon', m.icon));
+        const icon = el('div', 'mode-icon');
+        icon.append(decoImg(m.icon, 'mode-icon-img'));
+        card.append(icon);
         const info = el('div', 'game-info');
         info.append(el('div', 'game-name', `${m.title} `), el('span', 'game-tag', m.tag));
         info.append(el('div', 'game-desc', m.desc));
@@ -853,7 +904,9 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       suits.append(el('span', i % 2 === 0 ? 'ls-black' : 'ls-red', s));
     }
     head.append(suits, el('div', 'lobby-title', T.title), el('div', 'lobby-sub', T.gamePicker.title));
-    felt.append(head);
+    const hero = el('div', 'lobby-hero');
+    hero.append(decoImg(lobbyHeroUrl, 'lobby-hero-img'), head);
+    felt.append(hero);
 
     // 返回主菜单(模式选择)。
     const backRow = el('div', 'lobby-backrow');
