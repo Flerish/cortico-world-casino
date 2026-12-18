@@ -130,7 +130,10 @@ export class RemoteHoldem {
       streetCap: this.cap(),
       opponentAllIn: this.seat(this.other(who)).allIn,
     });
-    const toCall = range.toCall;
+    if ((act === 'bet' || act === 'raise') && !range.wager) {
+      if (range.closed === 'stack') throw new Error('筹码不足以加注');
+      throw new Error(range.closed === 'cap' ? '本街投入已达封顶' : '最小加注超过本街封顶');
+    }
     const cap = this.cap();
     const commit = (n: number): void => {
       const pay = Math.min(n, seat.chips);
@@ -145,17 +148,18 @@ export class RemoteHoldem {
         return;
       }
       case 'check': {
-        if (toCall > 0) throw new Error('有人下注,不能过牌');
+        if (!range.canCheck) throw new Error('有人下注,不能过牌');
         break;
       }
       case 'call': {
-        if (toCall <= 0) throw new Error('无需跟注,可以过牌');
-        commit(toCall);
+        if (!range.canCall) throw new Error('无需跟注,可以过牌');
+        commit(range.callPay);
         break;
       }
       case 'bet': {
-        if (st.currentBet > 0) throw new Error('本街已有下注，请使用加注');
-        const a = amount as number;
+        if (range.wager !== 'bet') throw new Error('本街已有下注，请使用加注');
+        if (typeof amount !== 'number') throw new Error('下注需为正整数金额');
+        const a = amount;
         const wagerError = holdemWagerError({ kind: 'bet', amount: a, currentBet: st.currentBet, street: seat.street, available: seat.chips, minTo: range.minTo, allInTarget: range.allInTarget, streetCap: cap, shortAllIn: range.shortAllIn });
         if (wagerError === 'invalid') throw new Error('下注需为正整数金额');
         if (wagerError === 'over-cap') throw new Error(`单街下注封顶 ${cap}`);
@@ -168,9 +172,10 @@ export class RemoteHoldem {
         break;
       }
       case 'raise': {
-        if (st.currentBet === 0) throw new Error('无人下注,应下注(bet)');
-        // amount 语义与本地德州一致:本街投入到的总额(target),而非"跟注之外再加多少"。
-        const target = Number(amount);
+        if (range.wager !== 'raise') throw new Error('无人下注,应下注(bet)');
+        // amount 是本街投入总额，协议文本须在进入引擎前解析。
+        if (typeof amount !== 'number') throw new Error('加注需为正整数金额');
+        const target = amount;
         const minTo = range.minTo;
         const shortAllIn = range.shortAllIn && target === range.allInTarget;
         const wagerError = holdemWagerError({ kind: 'raise', amount: target, currentBet: st.currentBet, street: seat.street, available: seat.chips, minTo, allInTarget: range.allInTarget, streetCap: cap, shortAllIn });
@@ -293,16 +298,15 @@ export class RemoteHoldem {
       streetCap: Number(kv.cap ?? 0),
       opponentAllIn: kv.oppAllIn === 'true',
     });
-    const current = paid + call;
-    const max = range.maxTo;
-    const min = range.minTo;
-    const actions = [range.canCall ? 'call(跟注)' : 'check(过牌)'];
-    if (range.canBet || range.canRaise || range.shortAllIn) {
-      const amount = range.shortAllIn ? `仅全押 ${range.allInTarget}` : `${min}–${max}`;
-      actions.push(current > 0 ? `raise X(本街总投入到 X，${amount})` : `bet X(下注 ${amount})`);
+    const actions = ['fold(弃牌)'];
+    if (range.canCheck) actions.push('check(过牌)');
+    if (range.canCall) actions.push(`call(跟注 ${range.callPay}${range.callAllIn ? '，全押' : ''})`);
+    if (range.wager) {
+      const amount = range.shortAllIn ? `仅全押 ${range.allInTarget}` : `${range.minTo}–${range.maxTo}`;
+      actions.push(range.wager === 'raise' ? `raise X(本街总投入到 X，${amount})` : `bet X(下注 ${amount})`);
     }
-    actions.push('fold(弃牌)');
-    return actions.join(' / ');
+    const reasons = { opponent: '对方已全押', stack: '筹码不足以加注', cap: '本街投入已达封顶', minimum: '最小加注超过本街封顶' };
+    return actions.join(' / ') + (range.closed ? `（${reasons[range.closed]}）` : '');
   }
 
   /** 闲家视角 state 参数体:底牌、公共牌、池、需跟、街、轮到谁。 */

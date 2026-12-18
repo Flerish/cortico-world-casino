@@ -219,6 +219,12 @@ describe('观战公开动态', () => {
       const local = (act: string, amount?: string) => api.bankApplyHoldemAct(p.host, hd, act, amount, new Date().toISOString(), 'bank');
       await local('check');
       expect(view(p.bank).activity ?? []).toEqual([]);
+      const initial = structuredClone(hd.state);
+      for (const raw of ['30.9', '3e1', '0x1e', '9007199254740993']) {
+        await local('raise', raw);
+        expect(hd.state).toEqual(initial);
+        expect(view(p.bank).activity ?? []).toEqual([]);
+      }
       await local('raise', '30');
       const first = p.sent.at(-1)!;
       await p.receive(); await p.receive();

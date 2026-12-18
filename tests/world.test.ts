@@ -15,6 +15,92 @@ import { readOwnerLabel } from '../src/model-text.ts';
 import type { Card } from '../src/cards.ts';
 import { FakeHost } from './helpers/fake-host.ts';
 
+describe('德州动作契约', () => {
+  it.each(['bet', 'raise'] as const)('%s 非法金额不改桌面、估值或回合，随后可正常行动', async action => {
+    rigTable({ game: 'holdem', holdem: { button: 'ai' } });
+    const world = worldWith(zeroRng);
+    const host = new FakeHost();
+    await world.start(host);
+    try {
+      await act(world, 'deal');
+      if (action === 'bet') {
+        await tool(world, 'holdem_act', { action: 'call', winRate: 42 });
+        await act(world, 'check');
+        await act(world, 'check');
+      }
+      const before = loadTable(dataDir())!;
+      const events = host.events.length;
+      const wrong = action === 'bet' ? 'raise' : 'bet';
+      expect(await tool(world, 'holdem_act', { action: wrong, amount: 20 })).toContain(`用 ${action}`);
+      for (const amount of [20.9, '20', [20], true, null, undefined, -1, 0, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+        expect(await tool(world, 'holdem_act', { action, amount, winRate: 99 })).toContain('正安全整数');
+        expect(loadTable(dataDir())!).toEqual(before);
+      }
+      expect(host.events).toHaveLength(events);
+      await tool(world, 'holdem_act', { action, amount: 20 });
+      const after = loadTable(dataDir())!.holdem!;
+      expect(after.actionLog).toHaveLength(before.holdem!.actionLog!.length + 1);
+      expect(after.ai.street).toBe(20);
+      expect(after.toAct).toBe('player');
+      expect(after.pendingEstimate).toBe(before.holdem!.pendingEstimate);
+    } finally { await world.stop(); }
+  });
+
+  it.each([
+    { button: 'player', chips: 50, ai: 1000, target: 50, hint: '对方已全押', pay: 40 },
+    { button: 'ai', chips: 50, ai: 1000, target: 50, hint: '对方已全押', pay: 40 },
+    { button: 'player', chips: 1000, ai: 1000, target: 150, hint: '最小加注超过', pay: 140 },
+    { button: 'player', chips: 1000, ai: 1000, target: 200, hint: '已达封顶', pay: 190 },
+    { button: 'player', chips: 1000, ai: 30, target: 50, hint: '筹码不足', pay: 20 },
+  ] as const)('状态与回合通知只允许跟注弃牌：$button $hint', async ({ button, chips, ai, target, hint, pay }) => {
+    rigTable({ game: 'holdem', playerChips: chips, aiChips: ai, holdem: { button } });
+    const world = worldWith(zeroRng);
+    const host = new FakeHost();
+    await world.start(host);
+    try {
+      await act(world, 'deal');
+      if (button === 'ai') await tool(world, 'holdem_act', { action: 'call' });
+      await act(world, 'raise', { amount: target });
+      const status = await tool(world, 'casino_table', { action: 'status' });
+      const event = host.events.filter(e => e.type === 'holdem.turn').at(-1)!.text;
+      const before = loadTable(dataDir())!;
+      const error = await tool(world, 'holdem_act', { action: 'raise', amount: 200, winRate: 99 });
+      for (const text of [status, event, error]) {
+        const line = text.split('\n').find(s => s.includes('可选动作'));
+        expect(line).toContain(hint);
+        expect(line).toContain(`fold / call ${pay}`);
+        expect(line).not.toMatch(/check|raise|bet/);
+      }
+      expect(loadTable(dataDir())!).toEqual(before);
+    } finally { await world.stop(); }
+  });
+
+  it('大盲无欠注时可过牌或不足额全押，历史按需展示公开流水且兼容旧手', async () => {
+    rigTable({ game: 'holdem', aiChips: 15 });
+    const world = worldWith(zeroRng);
+    await world.start(new FakeHost());
+    try {
+      await act(world, 'deal');
+      await act(world, 'call');
+      expect(await tool(world, 'casino_table', { action: 'status' })).toContain('fold / check / raise 15');
+      await tool(world, 'holdem_act', { action: 'raise', amount: 15 });
+      await act(world, 'fold');
+      const history = (actions: boolean) => tool(world, 'casino_table', { action: 'history', includeActions: actions });
+      const summary = await history(false);
+      expect(summary).not.toContain('公开行动线');
+      const detail = await history(true);
+      expect(detail).toContain('加注 +5 (to 15)');
+      expect(detail).not.toMatch(/底牌|本场对手|[♠♥♦♣]/);
+      const record = loadTable(dataDir())!.holdem!.history[0]!;
+      delete record.actionLog;
+      await world.stop();
+      rigTable({ game: 'holdem', holdem: { history: [record] } });
+      await world.start(new FakeHost());
+      expect(await history(true)).toBe(summary);
+    } finally { await world.stop(); }
+  });
+});
+
 const CALL = {} as ToolCallContext;
 
 /** rng 恒返 0:抽牌永远抽对方手里的第一张(结果完全可预测)。 */

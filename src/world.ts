@@ -28,7 +28,7 @@ import { RemoteBlackjack } from './remote-blackjack.ts';
 import { RemoteOldMaid } from './remote-oldmaid.ts';
 import { RemoteHoldem, type RemoteHoldemAct } from './remote-holdem.ts';
 import { blackjackActionError, blackjackBetError, blackjackHandResult, blackjackInsuranceError, blackjackOpeningDisposition, type BlackjackOutcome } from './games/blackjack/rules.ts';
-import { holdemBettingRange, holdemDisplayedPot, holdemSettlement, holdemWagerError } from './games/holdem/rules.ts';
+import { type HoldemBettingRange, holdemBettingRange, holdemDisplayedPot, holdemSettlement, holdemWagerError } from './games/holdem/rules.ts';
 import { modelText, readModelLanguage, readOwnerLabel, type ModelText } from './model-text.ts';
 import {
   freshHanafudaDeck,
@@ -183,6 +183,7 @@ export const CASINO_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
         action: { type: 'string', enum: ['status', 'history', 'rules'], description: 'What to read.' },
         game: { type: 'string', enum: ['blackjack', 'oldmaid', 'holdem', 'hanafuda', 'itemb'], description: 'For "rules": which game\'s rulebook. Defaults to the game currently on the table.' },
         limit: { type: 'number', description: 'For "history": how many recent records, 1-20. Default 10.' },
+        includeActions: { type: 'boolean', description: 'For history: include public Hold’em actions per hand when recorded. Default false.' },
       },
       required: ['action'],
     },
@@ -249,7 +250,7 @@ export const CASINO_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
         act: { type: 'string', enum: [...ONLINE_MOVES], description: 'Only when prompted. Blackjack guest: bet/hit/stand/double. Old maid: automatic draw. Holdem: fold/check/call/bet/raise. Hanafuda: play/pick/koikoi/yame.' },
         index: { type: 'integer', minimum: 0, description: 'Hanafuda play: zero-based hand index. pick: 0 or 1.' },
         step: { type: 'string', description: 'For act, copy the exact step from the decision event. Never reuse a previous decision.' },
-        amount: { type: 'number', description: 'act=bet: the stake. act=raise (holdem): the street total to raise to (same semantics as local holdem_act).' },
+        amount: { type: 'number', description: 'Positive safe integer in chips. act=bet: the stake. act=raise (holdem): the street total to raise to (same semantics as local holdem_act).' },
       },
       required: ['action'],
     },
@@ -277,7 +278,7 @@ export const CASINO_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       additionalProperties: false,
       properties: {
         action: { type: 'string', enum: ['fold', 'check', 'call', 'bet', 'raise'], description: 'The action to take.' },
-        amount: { type: 'number', description: 'For bet: the stake. For raise: the street total to raise to.' },
+        amount: { type: 'number', description: 'Positive safe integer in chips. For bet: the stake. For raise: the street total to raise to.' },
         winRate: { type: 'number', description: 'Optional: your own estimate (0-100) of winning this hand (the pot). Recorded for calibration and shown at settlement; never affects rules or payout.' },
       },
       required: ['action'],
@@ -1333,7 +1334,10 @@ export class CasinoWorld implements World {
   /** 德州:闲家协议动作(playerAct)或庄家本地动作(bankAct)统一落引擎,再推进。 */
   private async bankApplyHoldemAct(session: OnlineSessionShape, engine: RemoteHoldem, act: string, amountRaw: string | undefined, at: string, who: 'player' | 'bank' = 'player'): Promise<void> {
     try {
-      const amount = amountRaw !== undefined && amountRaw !== '' ? Math.floor(Number(amountRaw)) : undefined;
+      const amount = amountRaw && /^\d+$/.test(amountRaw) ? Number(amountRaw) : undefined;
+      if ((act === 'bet' || act === 'raise') && (!amount || !Number.isSafeInteger(amount))) {
+        throw new Error('德州下注或加注金额必须为正安全整数');
+      }
       const street = engine.state?.street;
       const seat = engine.state?.seats[who];
       const limit = seat ? seat.chips + (act === 'raise' ? seat.street : 0) : 0;
@@ -2119,9 +2123,11 @@ export class CasinoWorld implements World {
         out.push(mt.oldMaidHistoryTitle(lines.length), ...lines);
       }
       if (state.holdem && state.holdem.history.length) {
-        const lines = state.holdem.history.slice(0, limit).map((r, i) =>
-          mt.holdemHistoryLine(i + 1, r.round, r.winner === 'ai' ? mt.matchYouWin : r.winner === 'player' ? mt.matchOwnerWins : mt.matchTie, r.by, r.pot, `${r.delta >= 0 ? '+' : ''}${r.delta}`),
-        );
+        const lines = state.holdem.history.slice(0, limit).map((r, i) => {
+          const summary = mt.holdemHistoryLine(i + 1, r.round, r.winner === 'ai' ? mt.matchYouWin : r.winner === 'player' ? mt.matchOwnerWins : mt.matchTie, r.by, r.pot, `${r.delta >= 0 ? '+' : ''}${r.delta}`);
+          if (args.includeActions !== true) return summary;
+          return [summary, ...this.holdemActionLines(mt, { actionLog: r.actionLog })].join('\n');
+        });
         out.push(mt.holdemHistoryTitle(lines.length), ...lines);
       }
       if (state.hanafuda && state.hanafuda.history.length) {
@@ -3425,10 +3431,32 @@ export class CasinoWorld implements World {
     return this.holdemAction('ai', args).then((r) => r.text);
   }
 
+  private holdemRange(h: HoldemState, actor: 'ai' | 'player'): HoldemBettingRange {
+    const seat = h[actor];
+    return holdemBettingRange({
+      currentBet: h.currentBet, street: seat.street, available: this.holdemAvail(seat, actor),
+      bigBlind: this.holdemBlinds().bb, minRaise: h.minRaise, streetCap: this.opts.cfg.maxBet,
+      opponentAllIn: h[actor === 'ai' ? 'player' : 'ai'].allIn,
+    });
+  }
+
+  private holdemOptions(mt: ModelText, range: HoldemBettingRange): string {
+    const choices = ['fold'];
+    if (range.canCheck) choices.push('check');
+    if (range.canCall) choices.push(`call ${range.callPay}${range.callAllIn ? mt.holdemAllInMark : ''}`);
+    if (range.wager) {
+      const amount = range.shortAllIn ? `${range.allInTarget} (${mt.holdemShortOnly})` : `${range.minTo}–${range.maxTo}`;
+      const unit = range.wager === 'bet' ? mt.holdemBetUnit : mt.holdemRaiseUnit;
+      choices.push(`${range.wager} ${amount} (${unit})`);
+    }
+    const reason = range.closed ? ` (${mt.holdemClosed[range.closed]})` : '';
+    return mt.holdemOptions(range.toCall, choices.join(' / ') + reason);
+  }
+
   /** 德州状态(toolTable 的 holdem 分支):轮到谁、底池、底牌与公共牌。 */
   private toolHoldemStatus(mt: ModelText, h: HoldemState): string {
     const state = this.state!;
-    const pot = h.ai.committed + h.player.committed;
+    const pot = this.holdemMatchedPot();
     const { sb, bb } = this.holdemBlinds();
     const buttonLabel = h.button === 'ai' ? mt.historyDealerYou : mt.historyDealerOwner;
     const phaseName = mt.holdemPhaseName[h.phase];
@@ -3446,9 +3474,10 @@ export class CasinoWorld implements World {
       mt.holdemStatusBlinds(sb, bb, this.opts.cfg.maxBet),
     ];
     if (h.round > 0 && !h.winner) {
-      const toCall = h.toAct === 'ai' ? h.currentBet - h.ai.street : 0;
-      const minTo = h.currentBet > 0 ? mt.holdemRaiseTooSmall(h.currentBet + h.minRaise).replace('加注至少到 ', '最小加注到 ') : mt.holdemBetTooSmall(bb).replace('下注至少 ', '最小下注 ');
-      lines.push(mt.holdemStatusPot(pot, h.ai.committed, h.player.committed, toCall, minTo));
+      lines.push(mt.holdemStatusPot(pot, h.ai.committed, h.player.committed));
+      if (h.toAct === 'ai' && h.phase !== 'runout' && h.phase !== 'idle') {
+        lines.push(this.holdemOptions(mt, this.holdemRange(h, 'ai')));
+      }
     }
     if (h.ai.cards.length) lines.push(mt.holdemYourHole(this.cards(h.ai.cards)));
     lines.push(h.community.length ? mt.holdemCommunity(this.cards(h.community)) : mt.holdemCommunityEmpty);
@@ -3477,7 +3506,7 @@ export class CasinoWorld implements World {
   }
 
   /** 德州行动线只渲染公开动作与金额；旧存档缺字段时为空。 */
-  private holdemActionLines(mt: ModelText, h: HoldemState): string[] {
+  private holdemActionLines(mt: ModelText, h: Pick<HoldemState, 'actionLog' | 'opponentResponseStats'>): string[] {
     const actions = h.actionLog ?? [];
     const lines = actions.length ? [mt.holdemActionLogTitle] : [];
     const phaseNames = mt.holdemPhaseName;
@@ -3600,27 +3629,9 @@ export class CasinoWorld implements World {
     const mt = this.mt();
     const h = this.state!.holdem!;
     const pot = this.holdemMatchedPot();
-    const toCall = Math.max(0, h.currentBet - h.ai.street);
-    const cap = this.opts.cfg.maxBet;
     const phaseName = mt.holdemPhaseName[h.phase] ?? '';
-    const other: 'ai' | 'player' = h.button === 'ai' ? 'player' : 'ai';
-    const otherSeat = other === 'ai' ? h.ai : h.player;
-    const range = holdemBettingRange({
-      currentBet: h.currentBet,
-      street: h.ai.street,
-      available: this.holdemAvail(h.ai, 'ai'),
-      bigBlind: this.holdemBlinds().bb,
-      minRaise: h.minRaise,
-      streetCap: cap,
-      opponentAllIn: otherSeat.allIn,
-    });
-    const text = otherSeat.allIn
-      ? mt.holdemTurnNotifyFaceAllin(h.round, phaseName, pot, toCall)
-      : range.canBet || range.canRaise
-        ? mt.holdemTurnNotify(h.round, phaseName, pot, toCall, range.minTo)
-        : range.shortAllIn
-          ? mt.holdemTurnNotifyAllinOnly(h.round, phaseName, pot, toCall, range.allInTarget)
-          : mt.holdemTurnNotifyRaiseClosed(h.round, phaseName, pot, toCall, cap);
+    const options = this.holdemOptions(mt, this.holdemRange(h, 'ai'));
+    const text = `${mt.holdemTurnNotify(h.round, phaseName, pot)}\n${options}`;
     // 近况只在翻牌前首次轮到时带一次,避免每次行动都重复同一段自我记录。
     const reviewLine = h.phase === 'preflop' ? this.selfReviewLine(mt, 'holdem') : '';
     const actionLines = this.holdemActionLines(mt, h);
@@ -3682,22 +3693,14 @@ export class CasinoWorld implements World {
     };
     const other: 'ai' | 'player' = actor === 'ai' ? 'player' : 'ai';
     const seat = actor === 'ai' ? h.ai : h.player;
-    const otherSeat = other === 'ai' ? h.ai : h.player;
     const ownerLabel = actor === 'ai' ? mt.historyDealerYou : mt.historyDealerOwner;
-    const action = String(args.action ?? '');
+    const action = typeof args.action === 'string' ? args.action : '';
     const avail = this.holdemAvail(seat, actor);
     const cap = this.opts.cfg.maxBet;
     const { bb } = this.holdemBlinds();
-    const range = holdemBettingRange({
-      currentBet: h.currentBet,
-      street: seat.street,
-      available: avail,
-      bigBlind: bb,
-      minRaise: h.minRaise,
-      streetCap: cap,
-      opponentAllIn: otherSeat.allIn,
-    });
+    const range = this.holdemRange(h, actor);
     const toCall = range.toCall;
+    const reject = (reason = ''): OpResult => ({ ok: false, text: reason + this.holdemOptions(mt, range) });
 
     const actText = (allin: boolean, suffix: string): string => {
       const mark = allin ? mt.holdemAllInMark : '';
@@ -3723,36 +3726,34 @@ export class CasinoWorld implements World {
       if (actor === 'player') this.notifyHoldemAction(mt.holdemActionFold(ownerLabel));
       return { ok: true, text: line };
     }
-    if (otherSeat.allIn && action !== 'call' && action !== 'fold') {
-      return { ok: false, text: mt.holdemFacingAllIn };
-    }
     if (action === 'check') {
-      if (toCall > 0) return { ok: false, text: mt.holdemCannotCheck };
+      if (!range.canCheck) return reject(mt.holdemCannotCheck);
       noteEstimate();
       recordAction();
       const suffix = await this.holdemAdvance(actor);
       return { ok: true, text: this.holdemReceipt(actor, actText(false, suffix)) };
     }
     if (action === 'call') {
-      if (toCall <= 0) return { ok: false, text: mt.holdemNothingToCall };
+      if (!range.canCall) return reject(mt.holdemNothingToCall);
       noteEstimate();
-      const pay = Math.min(toCall, avail);
+      const pay = range.callPay;
       recordAction(pay);
       const allin = commit(pay);
       const suffix = await this.holdemAdvance(actor);
       return { ok: true, text: this.holdemReceipt(actor, actText(allin, suffix)) };
     }
     if (action === 'bet' || action === 'raise') {
-      if (action === 'raise' && h.currentBet === 0) return { ok: false, text: mt.holdemRaiseIsBet };
-      if (action === 'bet' && h.currentBet > 0) return { ok: false, text: mt.holdemRaiseIsBet };
-      const amount = Math.floor(Number(args.amount ?? NaN));
-      if (!Number.isFinite(amount)) return { ok: false, text: mt.holdemBetNotInteger(JSON.stringify(args.amount ?? null)) };
+      const amount = args.amount;
+      if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount <= 0) return reject(mt.holdemBetNotInteger);
+      if (!range.wager) return reject();
+      if (range.wager !== action) return reject(action === 'raise' ? mt.holdemRaiseIsBet : mt.holdemBetIsRaise);
+      const error = holdemWagerError({ kind: action, amount, currentBet: h.currentBet, street: seat.street,
+        available: avail, minTo: range.minTo, allInTarget: range.allInTarget, streetCap: cap, shortAllIn: range.shortAllIn });
+      if (error === 'invalid') return reject(mt.holdemBetNotInteger);
+      if (error === 'over-cap') return reject(mt.holdemBetOverCap(cap));
+      if (error === 'over-balance') return reject(mt.holdemBetOverBalance(avail));
+      if (error) return reject(range.shortAllIn ? '' : action === 'bet' ? mt.holdemBetTooSmall(range.minTo) : mt.holdemRaiseTooSmall(range.minTo));
       if (action === 'bet') {
-        const wagerError = holdemWagerError({ kind: 'bet', amount, currentBet: h.currentBet, street: seat.street, available: avail, minTo: range.minTo, allInTarget: range.allInTarget, streetCap: cap, shortAllIn: range.shortAllIn });
-        if (wagerError === 'invalid') return { ok: false, text: mt.holdemBetNotInteger(JSON.stringify(args.amount ?? null)) };
-        if (wagerError === 'too-small') return { ok: false, text: mt.holdemBetTooSmall(range.minTo) };
-        if (wagerError === 'over-cap') return { ok: false, text: mt.holdemBetOverCap(cap) };
-        if (wagerError === 'over-balance') return { ok: false, text: mt.holdemBetOverBalance(avail) };
         noteEstimate();
         recordAction(amount);
         const allin = commit(amount);
@@ -3763,17 +3764,6 @@ export class CasinoWorld implements World {
       }
       // raise:amount 是本街投入到的总额。
       const target = amount;
-      const minTo = range.minTo;
-      const shortAllIn = range.shortAllIn && target === range.allInTarget;
-      const wagerError = holdemWagerError({ kind: 'raise', amount: target, currentBet: h.currentBet, street: seat.street, available: avail, minTo, allInTarget: range.allInTarget, streetCap: cap, shortAllIn });
-      if (wagerError === 'invalid') return { ok: false, text: mt.holdemBetNotInteger(JSON.stringify(args.amount ?? null)) };
-      if (wagerError === 'over-cap') return { ok: false, text: mt.holdemBetOverCap(cap) };
-      if (wagerError === 'over-balance') return { ok: false, text: mt.holdemBetOverBalance(avail) };
-      if (wagerError === 'not-above-current') return { ok: false, text: mt.holdemRaiseTooSmall(minTo) };
-      if (wagerError === 'too-small') {
-        // 常规最小加注超过单街封顶时,本街已无法常规加注(只剩跟注/弃牌/不足额全押),如实告知。
-        return { ok: false, text: minTo > cap ? mt.holdemRaiseCapClosed(cap) : mt.holdemRaiseTooSmall(minTo) };
-      }
       noteEstimate();
       recordAction(target - seat.street, target);
       const allin = commit(target - seat.street);
@@ -3782,7 +3772,7 @@ export class CasinoWorld implements World {
       const suffix = await this.holdemAdvance(actor);
       return { ok: true, text: this.holdemReceipt(actor, actText(allin, suffix)) };
     }
-    return { ok: false, text: mt.unknownAction(action, 'fold / check / call / bet / raise') };
+    return { ok: false, text: mt.unknownAction(action, this.holdemOptions(mt, range)) };
   }
 
   /** AI 动作回执的公共尾:底牌、公共牌、底池与后续。 */

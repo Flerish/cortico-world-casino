@@ -11,7 +11,12 @@ export interface HoldemBettingInput {
 }
 
 export interface HoldemBettingRange {
+  /** Difference before applying the stack limit, and actual call payment. */
   toCall: number;
+  callPay: number;
+  callAllIn: boolean;
+  wager: 'bet' | 'raise' | null;
+  closed: 'opponent' | 'stack' | 'cap' | 'minimum' | null;
   minTo: number;
   allInTarget: number;
   maxTo: number;
@@ -38,13 +43,19 @@ export function holdemBettingRange(input: HoldemBettingInput): HoldemBettingRang
   const canRaise = raiseOpen && maxTo >= minTo;
   const shortAllIn = raiseOpen && !canRaise && allInTarget > currentBet && allInTarget < minTo && allInTarget <= cap;
 
+  const wager = canRaise || shortAllIn ? (currentBet === 0 ? 'bet' : 'raise') : null;
   return {
     toCall,
+    callPay: Math.min(toCall, available),
+    callAllIn: toCall > 0 && available <= toCall,
+    wager,
+    closed: wager ? null : input.opponentAllIn ? 'opponent' : currentBet >= cap ? 'cap'
+      : allInTarget <= currentBet ? 'stack' : 'minimum',
     minTo,
     allInTarget,
     maxTo,
-    canCheck: toCall === 0,
-    canCall: toCall > 0,
+    canCheck: toCall === 0 && !input.opponentAllIn,
+    canCall: toCall > 0 && available > 0,
     canBet: currentBet === 0 && canRaise,
     canRaise: currentBet > 0 && canRaise,
     shortAllIn,
@@ -69,13 +80,12 @@ export interface HoldemWagerInput {
 export function holdemWagerError(input: HoldemWagerInput): HoldemWagerError | null {
   const { kind, amount, currentBet, street, available, minTo, allInTarget, streetCap, shortAllIn } = input;
   if (!Number.isSafeInteger(amount) || amount <= 0) return 'invalid';
+  if (streetCap > 0 && amount > streetCap) return 'over-cap';
   if (kind === 'bet') {
-    if (amount > streetCap) return 'over-cap';
     if (amount > available) return 'over-balance';
     if (amount < minTo && amount < available) return 'too-small';
     return null;
   }
-  if (amount > streetCap) return 'over-cap';
   if (amount > street + available) return 'over-balance';
   if (amount <= currentBet) return 'not-above-current';
   if (amount < minTo && !(shortAllIn && amount === allInTarget)) return 'too-small';

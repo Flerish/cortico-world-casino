@@ -198,8 +198,8 @@ const zh = {
   holdemStatusHead: (round: number, phase: string, buttonLabel: string, turnLabel: string) =>
     `第 ${round} 手 · ${phase} · 庄位(小盲):${buttonLabel} · ${turnLabel}`,
   holdemStatusBlinds: (sb: number, bb: number, cap: number) => `盲注 ${sb}/${bb},单街投入封顶 ${cap}。`,
-  holdemStatusPot: (pot: number, aiCommitted: number, playerCommitted: number, toCall: number, minTo: string) =>
-    `底池 ${pot}(你已投 ${aiCommitted},{{owner}}已投 ${playerCommitted});要跟 ${toCall},${minTo}。`,
+  holdemStatusPot: (pot: number, aiCommitted: number, playerCommitted: number) =>
+    `底池 ${pot}(累计投入:你 ${aiCommitted},{{owner}} ${playerCommitted})。`,
   holdemYourHole: (cards: string) => `你的底牌:${cards}。`,
   holdemCommunity: (cards: string) => `公共牌:${cards}。`,
   holdemCommunityEmpty: '公共牌还没发。',
@@ -220,9 +220,15 @@ const zh = {
   holdemDealing: '牌正在发,稍等。',
   holdemNotYourTurn: '还没轮到你行动。',
   holdemNotYourTurnOwner: '现在还轮不到{{owner}}行动。',
-  holdemNothingToCall: '没有注要跟:该过牌(check)或下注(bet)。',
-  holdemCannotCheck: '有注要跟,不能过牌:用 call、raise 或 fold。',
-  holdemBetNotInteger: (raw: string) => `下注额要是整数,收到 ${raw}。`,
+  holdemNothingToCall: '没有注要跟。',
+  holdemCannotCheck: '有注要跟,不能过牌。',
+  holdemBetNotInteger: '下注或加注金额必须是正安全整数，单位为筹码。',
+  holdemBetIsRaise: '本街已有下注,用 raise 而不是 bet。',
+  holdemOptions: (gap: number, actions: string) => `本街差额 ${gap}，可选动作: ${actions}。`,
+  holdemBetUnit: 'amount 为下注额',
+  holdemRaiseUnit: 'amount 为本街投入总额',
+  holdemShortOnly: '仅可不足额全押',
+  holdemClosed: { opponent: '对方已全押', stack: '筹码不足以加注', cap: '本街投入已达封顶', minimum: '最小加注超过本街封顶' },
   holdemBetTooSmall: (min: number) => `下注至少 ${min}(大盲)。`,
   holdemBetOverCap: (cap: number) => `本街投入封顶 ${cap}。`,
   holdemBetOverBalance: (avail: number) => `你的余额只够 ${avail}。`,
@@ -239,16 +245,8 @@ const zh = {
     `盲注:小盲 ${sb}(${sbWho}),大盲 ${bb}(${bbWho});庄位在${buttonLabel}。`,
   holdemNewHand: (round: number, sb: number, bb: number, buttonLabel: string) =>
     `德州第 ${round} 手开始:盲注 ${sb}/${bb},庄位(小盲)在${buttonLabel}。`,
-  holdemTurnNotify: (round: number, phase: string, pot: number, toCall: number, minTo: number) =>
-    `轮到你在德州扑克行动(第 ${round} 手,${phase}):底池 ${pot},要跟 ${toCall},最小加注到 ${minTo}。底牌与牌面见下,直接用 holdem_act 行动(fold / check / call / bet / raise;bet、raise 必须带 amount:bet 是下注额,raise 是本街投入到的总额)。`,
-  holdemTurnNotifyRaiseClosed: (round: number, phase: string, pot: number, toCall: number, cap: number) =>
-    `轮到你在德州扑克行动(第 ${round} 手,${phase}):底池 ${pot},要跟 ${toCall};本街注额已达封顶 ${cap},不能常规加注,只能跟注或弃牌(筹码不足时全押跟注即可)。底牌与牌面见下,直接用 holdem_act 行动(fold / check / call)。`,
-  holdemTurnNotifyAllinOnly: (round: number, phase: string, pot: number, toCall: number, allinTo: number) =>
-    `轮到你在德州扑克行动(第 ${round} 手,${phase}):底池 ${pot},要跟 ${toCall};常规加注的最小额度已超过单街封顶,要加注只能不足额全押到 ${allinTo},否则只能跟注或弃牌。底牌与牌面见下,直接用 holdem_act 行动(fold / check / call / raise 到 ${allinTo} 即全押)。`,
-  holdemTurnNotifyFaceAllin: (round: number, phase: string, pot: number, toCall: number) =>
-    `轮到你在德州扑克行动(第 ${round} 手,${phase}):底池 ${pot},要跟 ${toCall};对方已全押,只能跟注或弃牌。底牌与牌面见下,直接用 holdem_act 行动(fold / call)。`,
-  holdemRaiseCapClosed: (cap: number) =>
-    `本街注额已达封顶 ${cap},不能常规加注;只能跟注、弃牌,或不足额全押(raise 到你的全部余额)。`,
+  holdemTurnNotify: (round: number, phase: string, pot: number) =>
+    `轮到你在德州扑克行动(第 ${round} 手,${phase}):底池 ${pot}。底牌与牌面见下,直接用 holdem_act 行动。`,
   holdemActReceipt: (actionText: string, cards: string, community: string, pot: string, next: string) =>
     `你${actionText} 你的底牌:${cards}。公共牌:${community}。${pot}${next}`,
   holdemNextYouAct: '接下来还是你行动,用 holdem_act 继续。',
@@ -551,8 +549,8 @@ const en: ModelText = {
   holdemStatusHead: (round, phase, buttonLabel, turnLabel) =>
     `Hand ${round} · ${phase} · button (small blind): ${buttonLabel} · ${turnLabel}`,
   holdemStatusBlinds: (sb, bb, cap) => `Blinds ${sb}/${bb}, each street capped at ${cap}.`,
-  holdemStatusPot: (pot, aiCommitted, playerCommitted, toCall, minTo) =>
-    `Pot ${pot} (you have put in ${aiCommitted}, {{owner}} ${playerCommitted}); to call ${toCall}, ${minTo}.`,
+  holdemStatusPot: (pot, aiCommitted, playerCommitted) =>
+    `Pot ${pot} (committed: you ${aiCommitted}, {{owner}} ${playerCommitted}).`,
   holdemYourHole: (cards) => `Your hole cards: ${cards}.`,
   holdemCommunity: (cards) => `Board: ${cards}.`,
   holdemCommunityEmpty: 'The board has not been dealt yet.',
@@ -573,9 +571,15 @@ const en: ModelText = {
   holdemDealing: 'Cards are being dealt; wait a moment.',
   holdemNotYourTurn: 'It is not your turn to act.',
   holdemNotYourTurnOwner: 'It is not {{owner}}\'s turn to act.',
-  holdemNothingToCall: 'There is no bet to call: check or bet instead.',
-  holdemCannotCheck: 'There is a bet to call: use call, raise, or fold.',
-  holdemBetNotInteger: (raw) => `The bet must be an integer, got ${raw}.`,
+  holdemNothingToCall: 'There is no bet to call.',
+  holdemCannotCheck: 'You cannot check facing a bet.',
+  holdemBetNotInteger: 'The amount must be a positive safe integer in chips.',
+  holdemBetIsRaise: 'A bet already exists; use raise, not bet.',
+  holdemOptions: (gap, actions) => `Gap ${gap}. Legal actions: ${actions}.`,
+  holdemBetUnit: 'amount = stake',
+  holdemRaiseUnit: 'amount = street total',
+  holdemShortOnly: 'short all-in only',
+  holdemClosed: { opponent: 'Opponent is all-in', stack: 'Not enough chips to raise', cap: 'Street cap reached', minimum: 'Minimum raise exceeds the street cap' },
   holdemBetTooSmall: (min) => `A bet must be at least ${min} (the big blind).`,
   holdemBetOverCap: (cap) => `This street is capped at ${cap}.`,
   holdemBetOverBalance: (avail) => `Your balance only covers ${avail}.`,
@@ -592,16 +596,8 @@ const en: ModelText = {
     `Blinds: small blind ${sb} (${sbWho}), big blind ${bb} (${bbWho}); the button is with ${buttonLabel}.`,
   holdemNewHand: (round, sb, bb, buttonLabel) =>
     `Hold'em hand ${round} begins: blinds ${sb}/${bb}, the button (small blind) is with ${buttonLabel}.`,
-  holdemTurnNotify: (round, phase, pot, toCall, minTo) =>
-    `Your turn to act in Hold'em (hand ${round}, ${phase}): pot ${pot}, to call ${toCall}, minimum raise to ${minTo}. Your hole cards and the board are below - act with holdem_act (fold / check / call / bet / raise; bet and raise take amount: for bet it is the stake, for raise it is the street total to raise to).`,
-  holdemTurnNotifyRaiseClosed: (round, phase, pot, toCall, cap) =>
-    `Your turn to act in Hold'em (hand ${round}, ${phase}): pot ${pot}, to call ${toCall}; this street has reached the cap of ${cap}, so no regular raise is possible — call or fold (a short all-in call is fine if short-stacked). Your hole cards and the board are below - act with holdem_act (fold / check / call).`,
-  holdemTurnNotifyAllinOnly: (round, phase, pot, toCall, allinTo) =>
-    `Your turn to act in Hold'em (hand ${round}, ${phase}): pot ${pot}, to call ${toCall}; the minimum regular raise exceeds the street cap, so raising is only possible as a short all-in to ${allinTo} — otherwise call or fold. Your hole cards and the board are below - act with holdem_act (fold / check / call, or raise to ${allinTo} to shove).`,
-  holdemTurnNotifyFaceAllin: (round, phase, pot, toCall) =>
-    `Your turn to act in Hold'em (hand ${round}, ${phase}): pot ${pot}, to call ${toCall}; the opponent is all-in, so only call or fold. Your hole cards and the board are below - act with holdem_act (fold / call).`,
-  holdemRaiseCapClosed: (cap) =>
-    `This street has reached the cap of ${cap}; no regular raise. Call, fold, or shove by raising to your full remaining stack.`,
+  holdemTurnNotify: (round, phase, pot) =>
+    `Your turn in Hold'em (hand ${round}, ${phase}): pot ${pot}. Your hole cards and the board are below. Act with holdem_act.`,
   holdemActReceipt: (actionText, cards, community, pot, next) =>
     `You ${actionText} Your hole cards: ${cards}. Board: ${community}. ${pot}${next}`,
   holdemNextYouAct: 'You act again; continue with holdem_act.',

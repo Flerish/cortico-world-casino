@@ -58,6 +58,46 @@ async function mountHoldem(tablePatch: Record<string, unknown> | null) {
   };
 }
 
+it('德州面板：非法金额失焦后仍禁止提交，改正才发送原值', async () => {
+  const ui = await mountHoldem({
+    phase: 'preflop', round: 1, toAct: 'player', currentBet: 10, minRaise: 10,
+    ai: { cards: [card(4, 3), card(1, 1)], committed: 10, street: 10, acted: false, folded: false, allIn: false },
+    player: { cards: [card(12, 0), card(7, 1)], committed: 5, street: 5, acted: false, folded: false, allIn: false },
+  });
+  try {
+    const input = ui.root.querySelector<HTMLInputElement>('.betinput')!;
+    const go = ui.byText('加注到')!;
+    for (const raw of ['20.9', '2e1', '-20', '201', '19', '', '9007199254740993']) {
+      input.focus();
+      input.value = raw;
+      input.dispatchEvent(new window.Event('input'));
+      input.blur();
+      expect(input.value).toBe(raw);
+      expect(go.disabled).toBe(true);
+      go.click();
+    }
+    expect(ui.calls.mock.calls.some(([name]) => name === 'action')).toBe(false);
+    input.value = '200';
+    input.dispatchEvent(new window.Event('input'));
+    go.click();
+    expect(ui.calls).toHaveBeenLastCalledWith('action', [{ action: 'raise', amount: 200 }]);
+  } finally { await ui.close(); }
+});
+
+it.each([true, false])('德州面板：跟不齐时显示实际支付额，对手全押=%s', async allIn => {
+  const ui = await mountHoldem({
+    phase: 'turn', round: 1, toAct: 'player', currentBet: 50, minRaise: 50,
+    ai: { cards: [card(4, 3), card(1, 1)], committed: 50, street: 50, acted: true, folded: false, allIn },
+    player: { cards: [card(12, 0), card(7, 1)], committed: 970, street: 0, acted: false, folded: false, allIn: false },
+  });
+  try {
+    expect(ui.byText('跟注 30')?.textContent).toContain('全押');
+    expect(ui.byText('过牌')?.disabled).toBe(true);
+    expect(ui.root.querySelector('.betbuild')).toBeNull();
+    expect(ui.root.textContent).toContain(allIn ? '对方已全押' : '筹码不足以加注');
+  } finally { await ui.close(); }
+});
+
 it('半池和满池按跟注后底池预填本街目标，确认后才提交', async () => {
   const ui = await mountHoldem({
     phase: 'flop', round: 1, toAct: 'player', currentBet: 20, minRaise: 20,

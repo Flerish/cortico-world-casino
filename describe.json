@@ -30,6 +30,10 @@
           "limit": {
             "type": "number",
             "description": "For \"history\": how many recent records, 1-20. Default 10."
+          },
+          "includeActions": {
+            "type": "boolean",
+            "description": "For history: include public Hold’em actions per hand when recorded. Default false."
           }
         },
         "required": [
@@ -40,8 +44,8 @@
         "read"
       ],
       "summary": {
-        "zh": "看牌桌状态:当前游戏、轮到谁、双方的牌与筹码;查各游戏的历史。",
-        "en": "Read the table state, the running score and the games history."
+        "zh": "看牌桌状态、回合和筹码;查历史时可用 includeActions=true 查看德州公开行动线。",
+        "en": "Read table state, score and history. Use includeActions=true for public Hold’em action logs in history."
       }
     },
     {
@@ -221,7 +225,7 @@
           },
           "amount": {
             "type": "number",
-            "description": "act=bet: the stake. act=raise (holdem): the street total to raise to (same semantics as local holdem_act)."
+            "description": "Positive safe integer in chips. act=bet: the stake. act=raise (holdem): the street total to raise to (same semantics as local holdem_act)."
           }
         },
         "required": [
@@ -277,7 +281,7 @@
           },
           "amount": {
             "type": "number",
-            "description": "For bet: the stake. For raise: the street total to raise to."
+            "description": "Positive safe integer in chips. For bet: the stake. For raise: the street total to raise to."
           },
           "winRate": {
             "type": "number",
@@ -292,8 +296,8 @@
         "act"
       ],
       "summary": {
-        "zh": "德州扑克里轮到你时行动:弃牌、过牌、跟注、下注、加注(下注/加注要带金额)。",
-        "en": "Act on your Hold'em turn: fold, check, call, bet or raise (bet and raise take an amount)."
+        "zh": "德州扑克轮到你时按提示行动。bet 为本次下注额，raise 为加注后本街总额，均为正安全整数筹码。",
+        "en": "Act on your Hold'em turn. Use positive safe integers in chips: bet is the stake, raise is the resulting street total."
       }
     },
     {

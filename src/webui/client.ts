@@ -1532,7 +1532,7 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
         opponentAllIn: he.aiAllIn,
       });
       const { toCall, minTo, allInTarget: allinTarget, maxTo } = range;
-      const isBet = he.currentBet === 0;
+      const isBet = range.wager === 'bet';
       const canFullRaise = range.canBet || range.canRaise;
       const allinOnly = range.shortAllIn;
       const row = el('div', 'btnrow');
@@ -1542,12 +1542,12 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
       row.append(foldBtn);
       const check = el('button', 'primary', T.holdem.check);
       check.type = 'button';
-      check.disabled = toCall > 0;
+      check.disabled = !range.canCheck;
       if (check.disabled) check.title = T.holdem.cannotCheckHint;
       check.addEventListener('click', () => void send(ctx, T, 'check'), { signal: ctx.signal });
       row.append(check);
-      if (toCall > 0) {
-        const call = el('button', 'primary', myAvail <= toCall ? `${T.holdem.call(myAvail)} · ${T.holdem.allin}` : T.holdem.call(toCall));
+      if (range.canCall) {
+        const call = el('button', 'primary', T.holdem.call(range.callPay) + (range.callAllIn ? ` · ${T.holdem.allin}` : ''));
         call.type = 'button';
         call.addEventListener('click', () => void send(ctx, T, 'call'), { signal: ctx.signal });
         row.append(call);
@@ -1560,7 +1560,10 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
         shove.addEventListener('click', () => void send(ctx, T, isBet ? 'bet' : 'raise', { amount: allinTarget }), { signal: ctx.signal });
         row.append(shove);
       } else if (!canFullRaise) {
-        wrap.append(el('div', 'casino-idle', he.aiAllIn ? T.holdem.facingAllInHint : T.holdem.capClosedHint));
+        const hint = range.closed === 'opponent' ? T.holdem.facingAllInHint
+          : range.closed === 'stack' ? T.holdem.stackClosedHint
+          : range.closed === 'cap' ? T.holdem.atCapHint : T.holdem.capClosedHint;
+        wrap.append(el('div', 'casino-idle', hint));
       }
       if (canFullRaise) {
         ui.bet = Math.min(Math.max(ui.bet, minTo), maxTo);
@@ -1577,23 +1580,22 @@ function render(ctx: WebUiPanelContext, state: Snapshot): void {
         clear.type = 'button';
         const go = el('button', 'primary', isBet ? T.holdem.bet : T.holdem.raiseTo(ui.bet));
         go.type = 'button';
+        const bounds = T.holdem.amountRange(minTo, maxTo);
         const sync = (fromTyping = false): void => {
           if (!fromTyping) input.value = String(ui.bet);
-          stackBox.replaceChildren(chipStackEl(ui.bet));
-          clear.disabled = canFullRaise ? ui.bet <= minTo : true;
-          go.disabled = canFullRaise ? (ui.bet < minTo || ui.bet > maxTo) : ui.bet !== maxTo;
-          go.textContent = isBet ? T.holdem.bet : T.holdem.raiseTo(ui.bet);
+          const valid = Number.isSafeInteger(ui.bet) && ui.bet >= minTo && ui.bet <= maxTo;
+          input.setCustomValidity(valid ? '' : bounds);
+          input.setAttribute('aria-invalid', String(!valid));
+          stackBox.replaceChildren(chipStackEl(valid ? ui.bet : 0));
+          clear.disabled = valid && ui.bet === minTo;
+          go.disabled = !valid;
+          go.textContent = !valid ? bounds : isBet ? T.holdem.bet : T.holdem.raiseTo(ui.bet);
         };
         input.addEventListener('input', () => {
-          // 只留数字,精度 1 不许小数;失焦时钳回合法区间,输入中只保留上限。
-          const digits = input.value.replace(/\D+/g, '').slice(0, 6);
-          if (digits !== input.value) input.value = digits;
-          ui.bet = digits === '' ? 0 : Math.min(parseInt(digits, 10) || 0, maxTo);
+          // 不改写粘贴内容或在失焦时自动改价；只有明确选筹码/预设才替换输入。
+          const amount = /^\d+$/.test(input.value) ? Number(input.value) : NaN;
+          ui.bet = Number.isSafeInteger(amount) && amount <= maxTo ? amount : 0;
           sync(true);
-        }, { signal: ctx.signal });
-        input.addEventListener('blur', () => {
-          ui.bet = canFullRaise ? Math.min(Math.max(ui.bet, minTo), maxTo) : maxTo;
-          sync();
         }, { signal: ctx.signal });
         const add = (n: number): void => {
           ui.bet = Math.min(maxTo, ui.bet + n);
