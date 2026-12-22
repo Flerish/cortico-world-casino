@@ -500,7 +500,7 @@ describe('Casino World(21 点 + 抽鬼牌)', () => {
     const state = (world as unknown as { state: TableState }).state;
     expect(state.holdem!.history[0]!.estimate).toEqual({ predicted: 0.1, actual: 0 });
     expect(loadSelfReview(dataDir()).holdem[0]).toMatchObject({ winner: 'player', by: 'fold', estimate: { predicted: 0.1, actual: 0 } });
-    expect(await tool(world, 'casino_table', { action: 'status' })).toContain('近况(德州自我记录,最近 1 手):赢 0 / 平 0 / 负 1,净 -100;胜率自估 1 次,平均估 10%,实际 0%。');
+    expect(await tool(world, 'casino_table', { action: 'status' })).toContain('近况(德州自我记录,最近 1 手):赢 0 / 平 0 / 负 1,净 -100;胜率自估 1 次,平均估 10%,实际 0%,MAE 10 个百分点,MSE 100 平方百分点;样本较少,不作强结论;分桶 0-24%=0%/1。');
     await world.stop();
   });
 
@@ -537,7 +537,7 @@ describe('Casino World(21 点 + 抽鬼牌)', () => {
     expect(om.pendingEstimate).toBeUndefined();
     // 个人档案与跨场近况
     expect(loadSelfReview(dataDir()).oldmaid[0]).toMatchObject({ winner: 'ai', estimate: { predicted: 0.7, actual: 1 } });
-    expect(await tool(world, 'casino_table', { action: 'status' })).toContain('近况(抽鬼牌自我记录,最近 1 局):赢 1 / 负 0;胜率自估 1 次,平均估 70%,实际 100%。');
+    expect(await tool(world, 'casino_table', { action: 'status' })).toContain('近况(抽鬼牌自我记录,最近 1 局):赢 1 / 负 0;胜率自估 1 次,平均估 70%,实际 100%,MAE 30 个百分点,MSE 900 平方百分点;样本较少,不作强结论;分桶 50-74%=100%/1。');
     await world.stop();
   });
 
@@ -609,7 +609,7 @@ describe('Casino World(21 点 + 抽鬼牌)', () => {
     expect(h.estimateStats).toEqual({ samples: 1, predictedSum: 0.6, actualSum: 1 });
     expect(h.pendingEstimate).toBeUndefined();
     expect(loadSelfReview(dataDir()).hanafuda[0]).toMatchObject({ round: 1, winner: 'ai', aiScore: 5, playerScore: 0, estimate: { predicted: 0.6, actual: 1 } });
-    expect(await tool(world, 'casino_table', { action: 'status' })).toContain('近况(花札自我记录,最近 1 局):赢 1 / 平 0 / 负 0;胜率自估 1 次,平均估 60%,实际 100%。');
+    expect(await tool(world, 'casino_table', { action: 'status' })).toContain('近况(花札自我记录,最近 1 局):赢 1 / 平 0 / 负 0;胜率自估 1 次,平均估 60%,实际 100%,MAE 40 个百分点,MSE 1600 平方百分点;样本较少,不作强结论;分桶 50-74%=100%/1。');
     await world.stop();
   });
 
@@ -636,7 +636,7 @@ describe('Casino World(21 点 + 抽鬼牌)', () => {
       expect(ib.estimateStats).toEqual({ samples: 1, predictedSum: 0.65, actualSum: 1 });
       expect(ib.pendingEstimate).toBeUndefined();
       expect(loadSelfReview(dataDir()).itemb[0]).toMatchObject({ round: 1, winner: 'ai', estimate: { predicted: 0.65, actual: 1 } });
-      expect(await tool(world, 'casino_table', { action: 'status' })).toContain('近况(21点道具版自我记录,最近 1 局):赢 1 / 滚存 0 / 负 0;胜率自估 1 次,平均估 65%,实际 100%。');
+      expect(await tool(world, 'casino_table', { action: 'status' })).toContain('近况(21点道具版自我记录,最近 1 局):赢 1 / 滚存 0 / 负 0;胜率自估 1 次,平均估 65%,实际 100%,MAE 35 个百分点,MSE 1225 平方百分点;样本较少,不作强结论;分桶 50-74%=100%/1。');
     } finally {
       await world.stop();
     }
@@ -661,7 +661,7 @@ describe('Casino World(21 点 + 抽鬼牌)', () => {
     expect(archive.blackjack[0]!.estimates).toEqual([{ predicted: 0.35, actual: 0 }]);
     // status 附跨场近况
     const status = await tool(world, 'casino_table', { action: 'status' });
-    expect(status).toContain('近况(21点自我记录,最近 1 手):基本策略一致 0/1;最常偏离 硬 16 对 10 选要牌(表 投降,R)×1;胜率自估 1 次,平均估 35%,实际 0%。');
+    expect(status).toContain('近况(21点自我记录,最近 1 手):基本策略一致 0/1;最常偏离 硬 16 对 10 选要牌(表 投降,R)×1;胜率自估 1 次,平均估 35%,实际 0%,MAE 35 个百分点,MSE 1225 平方百分点;样本较少,不作强结论;分桶 25-49%=0%/1。');
     // 离开后再开新局:场次归档保留本场统计
     await act(world, 'leave');
     const fresh = await act(world, 'newgame', { game: 'blackjack', dealer: 'player' });

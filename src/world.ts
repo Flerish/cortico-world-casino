@@ -3150,7 +3150,15 @@ export class CasinoWorld implements World {
   private selfReviewLine(mt: ModelText, game: 'blackjack' | 'holdem' | 'oldmaid' | 'hanafuda' | 'itemb'): string {
     const archive = this.selfReviewArchive();
     const estimateText = (estimate: EstimateSummary | undefined): string | null =>
-      estimate ? mt.selfReviewEstimate(estimate.samples, estimate.predictedPct, estimate.actualPct) : null;
+      estimate ? mt.selfReviewEstimate(
+        estimate.samples,
+        estimate.predictedPct,
+        estimate.actualPct,
+        estimate.maePct,
+        estimate.msePctSquared,
+        estimate.reliable,
+        estimate.buckets.map((bucket) => `${bucket.range}%=${bucket.actualPct}%/${bucket.samples}`).join(', '),
+      ) : null;
     if (game === 'blackjack') {
       const summary = summarizeBlackjackReview(archive.blackjack);
       if (!summary) return '';

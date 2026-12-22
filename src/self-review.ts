@@ -82,7 +82,8 @@ export interface ItembReview {
 }
 
 export interface SelfReviewArchive {
-  version: 1;
+  /** Archive format is normalized to v2 on load; v1 files migrate in memory without losing valid rows. */
+  version: 2;
   blackjack: BlackjackReview[];
   holdem: HoldemReview[];
   oldmaid: OldMaidReview[];
@@ -101,24 +102,105 @@ export type SelfReviewEntry =
 export const SELF_REVIEW_LIMITS = { blackjack: 100, holdem: 100, oldmaid: 60, hanafuda: 100, itemb: 100 } as const;
 
 const REVIEW_FILE = 'casino-self-review.json';
+const GAMES = ['blackjack', 'holdem', 'oldmaid', 'hanafuda', 'itemb'] as const;
+const ACTIONS = ['hit', 'stand', 'double', 'split', 'surrender'] as const;
+const HAND_KINDS = ['hard', 'soft', 'pair'] as const;
 
-export function emptySelfReview(): SelfReviewArchive {
-  return { version: 1, blackjack: [], holdem: [], oldmaid: [], hanafuda: [], itemb: [] };
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** 读档案;文件不存在或损坏返回空表,各列表按上限截断。 */
+function finite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function integer(value: unknown): value is number {
+  return finite(value) && Number.isSafeInteger(value);
+}
+
+function nonNegativeInteger(value: unknown): value is number {
+  return integer(value) && value >= 0;
+}
+
+function optionalSettlementId(value: Record<string, unknown>): boolean {
+  return value.settlementId === undefined || (typeof value.settlementId === 'string' && value.settlementId.length > 0);
+}
+
+function validEstimate(value: unknown): value is ReviewEstimate {
+  return isObject(value) && finite(value.predicted) && value.predicted >= 0 && value.predicted <= 1
+    && finite(value.actual) && [0, 0.5, 1].includes(value.actual);
+}
+
+function validDeviation(value: unknown): value is ReviewDeviation {
+  return isObject(value)
+    && HAND_KINDS.includes(value.kind as HandKind)
+    && nonNegativeInteger(value.total) && nonNegativeInteger(value.up)
+    && ACTIONS.includes(value.action as BasicAction) && ACTIONS.includes(value.base as BasicAction)
+    && typeof value.code === 'string' && value.code.length > 0;
+}
+
+function validBlackjack(value: unknown): value is BlackjackReview {
+  return isObject(value) && optionalSettlementId(value) && typeof value.at === 'string'
+    && finite(value.delta) && nonNegativeInteger(value.decisions) && nonNegativeInteger(value.matched)
+    && value.matched <= value.decisions && Array.isArray(value.deviations) && value.deviations.every(validDeviation)
+    && Array.isArray(value.estimates) && value.estimates.every(validEstimate);
+}
+
+function validHoldem(value: unknown): value is HoldemReview {
+  return isObject(value) && optionalSettlementId(value) && typeof value.at === 'string'
+    && nonNegativeInteger(value.round) && ['ai', 'player', 'split'].includes(String(value.winner))
+    && ['fold', 'showdown'].includes(String(value.by)) && finite(value.pot) && value.pot >= 0 && finite(value.delta)
+    && (value.estimate === undefined || validEstimate(value.estimate));
+}
+
+function validOldMaid(value: unknown): value is OldMaidReview {
+  return isObject(value) && optionalSettlementId(value) && typeof value.at === 'string'
+    && ['ai', 'player'].includes(String(value.winner))
+    && (value.estimate === undefined || validEstimate(value.estimate));
+}
+
+function validHanafuda(value: unknown): value is HanafudaReview {
+  return isObject(value) && optionalSettlementId(value) && typeof value.at === 'string'
+    && nonNegativeInteger(value.round) && ['ai', 'player', 'draw'].includes(String(value.winner))
+    && nonNegativeInteger(value.aiScore) && nonNegativeInteger(value.playerScore)
+    && (value.estimate === undefined || validEstimate(value.estimate));
+}
+
+function validItemb(value: unknown): value is ItembReview {
+  return isObject(value) && optionalSettlementId(value) && typeof value.at === 'string'
+    && nonNegativeInteger(value.round) && ['ai', 'player', 'carry'].includes(String(value.winner))
+    && finite(value.pot) && value.pot >= 0 && (value.estimate === undefined || validEstimate(value.estimate));
+}
+
+function validatedList<T>(value: unknown, valid: (record: unknown) => record is T, limit: number): T[] {
+  if (!Array.isArray(value)) return [];
+  const records: T[] = [];
+  // Filter before cap: a corrupt recent row must not evict an older valid row.
+  for (const record of value) {
+    if (valid(record)) records.push(record);
+    if (records.length >= limit) break;
+  }
+  return records;
+}
+
+export function emptySelfReview(): SelfReviewArchive {
+  return { version: 2, blackjack: [], holdem: [], oldmaid: [], hanafuda: [], itemb: [] };
+}
+
+/** Read v1/v2 archives; migrate valid legacy records in memory and isolate malformed rows. */
 export function loadSelfReview(dataDir: string): SelfReviewArchive {
   const file = join(dataDir, REVIEW_FILE);
   if (!existsSync(file)) return emptySelfReview();
   try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<SelfReviewArchive>;
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (!isObject(parsed) || ![1, 2].includes(Number(parsed.version))) return emptySelfReview();
     return {
-      version: 1,
-      blackjack: Array.isArray(parsed?.blackjack) ? parsed.blackjack.slice(0, SELF_REVIEW_LIMITS.blackjack) : [],
-      holdem: Array.isArray(parsed?.holdem) ? parsed.holdem.slice(0, SELF_REVIEW_LIMITS.holdem) : [],
-      oldmaid: Array.isArray(parsed?.oldmaid) ? parsed.oldmaid.slice(0, SELF_REVIEW_LIMITS.oldmaid) : [],
-      hanafuda: Array.isArray(parsed?.hanafuda) ? parsed.hanafuda.slice(0, SELF_REVIEW_LIMITS.hanafuda) : [],
-      itemb: Array.isArray(parsed?.itemb) ? parsed.itemb.slice(0, SELF_REVIEW_LIMITS.itemb) : [],
+      version: 2,
+      blackjack: validatedList(parsed.blackjack, validBlackjack, SELF_REVIEW_LIMITS.blackjack),
+      holdem: validatedList(parsed.holdem, validHoldem, SELF_REVIEW_LIMITS.holdem),
+      oldmaid: validatedList(parsed.oldmaid, validOldMaid, SELF_REVIEW_LIMITS.oldmaid),
+      hanafuda: validatedList(parsed.hanafuda, validHanafuda, SELF_REVIEW_LIMITS.hanafuda),
+      itemb: validatedList(parsed.itemb, validItemb, SELF_REVIEW_LIMITS.itemb),
     };
   } catch {
     return emptySelfReview();
@@ -173,28 +255,62 @@ export function appendSelfReviewOnce(archive: SelfReviewArchive, entry: SelfRevi
   return true;
 }
 
-/** 自估校准摘要:百分比四舍五入到整数(0–100)。 */
-export interface EstimateSummary {
+export interface CalibrationBucket {
+  range: '0-24' | '25-49' | '50-74' | '75-100';
   samples: number;
   predictedPct: number;
   actualPct: number;
 }
 
+/** Error scores are probability differences: MAE is in percentage points, MSE in squared points. */
+export interface EstimateSummary {
+  samples: number;
+  predictedPct: number;
+  actualPct: number;
+  maePct: number;
+  msePctSquared: number;
+  reliable: boolean;
+  buckets: CalibrationBucket[];
+}
+
+const BUCKET_RANGES: CalibrationBucket['range'][] = ['0-24', '25-49', '50-74', '75-100'];
+const MIN_RELIABLE_ESTIMATE_SAMPLES = 10;
+
 function summarizeEstimates(estimates: readonly ReviewEstimate[]): EstimateSummary | undefined {
+  const buckets = BUCKET_RANGES.map((range) => ({ range, samples: 0, predictedSum: 0, actualSum: 0 }));
   let samples = 0;
   let predictedSum = 0;
   let actualSum = 0;
+  let absoluteErrorSum = 0;
+  let squaredErrorSum = 0;
   for (const item of estimates) {
-    if (!item || !Number.isFinite(item.predicted) || !Number.isFinite(item.actual)) continue;
+    if (!validEstimate(item)) continue;
     samples++;
     predictedSum += item.predicted;
     actualSum += item.actual;
+    const error = item.predicted - item.actual;
+    absoluteErrorSum += Math.abs(error);
+    squaredErrorSum += error * error;
+    const bucket = buckets[Math.min(3, Math.floor(item.predicted * 4))]!;
+    bucket.samples++;
+    bucket.predictedSum += item.predicted;
+    bucket.actualSum += item.actual;
   }
   if (!samples) return undefined;
+  const pct = (value: number): number => Math.round(value * 100);
   return {
     samples,
-    predictedPct: Math.round((predictedSum / samples) * 100),
-    actualPct: Math.round((actualSum / samples) * 100),
+    predictedPct: pct(predictedSum / samples),
+    actualPct: pct(actualSum / samples),
+    maePct: pct(absoluteErrorSum / samples),
+    msePctSquared: Math.round((squaredErrorSum / samples) * 10000),
+    reliable: samples >= MIN_RELIABLE_ESTIMATE_SAMPLES,
+    buckets: buckets.filter((bucket) => bucket.samples > 0).map((bucket) => ({
+      range: bucket.range,
+      samples: bucket.samples,
+      predictedPct: pct(bucket.predictedSum / bucket.samples),
+      actualPct: pct(bucket.actualSum / bucket.samples),
+    })),
   };
 }
 

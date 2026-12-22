@@ -176,7 +176,7 @@ function pendingHoldemFold(): void {
     minRaise: 20,
     ai: { ...holdem.ai, cards: [{ rank: 2, suit: 0 }, { rank: 3, suit: 0 }], committed: 20, street: 20 },
     player: { ...holdem.player, cards: [{ rank: 4, suit: 1 }, { rank: 5, suit: 1 }], committed: 20, street: 20 },
-    pendingEstimate: 50,
+    pendingEstimate: 0.5,
   });
   saveTable(ctx.dataDir, table);
 }

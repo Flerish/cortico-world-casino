@@ -326,7 +326,7 @@ const zh = {
     `近况(21点自我记录,最近 ${hands} 手):基本策略一致 ${matched}/${decisions}${deviation ? `;最常偏离 ${deviation}` : ''}${estimate ? `;${estimate}` : ''}。`,
   selfReviewDeviation: (hand: string, up: string, chosen: string, base: string, code: string, count: number) =>
     `${hand} 对 ${up} 选${chosen}(表 ${base},${code})×${count}`,
-  selfReviewEstimate: (samples: number, predictedPct: number, actualPct: number) => `胜率自估 ${samples} 次,平均估 ${predictedPct}%,实际 ${actualPct}%`,
+  selfReviewEstimate: (samples: number, predictedPct: number, actualPct: number, maePct: number, msePctSquared: number, reliable: boolean, buckets: string) => `胜率自估 ${samples} 次,平均估 ${predictedPct}%,实际 ${actualPct}%,MAE ${maePct} 个百分点,MSE ${msePctSquared} 平方百分点;${reliable ? '样本数达到参考门槛' : '样本较少,不作强结论'};分桶 ${buckets}`,
   selfReviewHoldem: (hands: number, wins: number, splits: number, losses: number, net: string, estimate: string | null) =>
     `近况(德州自我记录,最近 ${hands} 手):赢 ${wins} / 平 ${splits} / 负 ${losses},净 ${net}${estimate ? `;${estimate}` : ''}。`,
   selfReviewOldMaid: (games: number, wins: number, losses: number, estimate: string | null) =>
@@ -670,7 +670,7 @@ const en: ModelText = {
   selfReviewBlackjack: (hands, matched, decisions, deviation, estimate) =>
     `Recent form (blackjack self-record, last ${hands} hand${hands === 1 ? '' : 's'}): basic strategy ${matched}/${decisions}${deviation ? `; most common deviation ${deviation}` : ''}${estimate ? `; ${estimate}` : ''}.`,
   selfReviewDeviation: (hand, up, chosen, base, code, count) => `${hand} vs ${up} chose ${chosen} (chart ${base}, ${code}) x${count}`,
-  selfReviewEstimate: (samples, predictedPct, actualPct) => `win-rate estimate ${samples} time${samples === 1 ? '' : 's'}, average guess ${predictedPct}%, actual ${actualPct}%`,
+  selfReviewEstimate: (samples, predictedPct, actualPct, maePct, msePctSquared, reliable, buckets) => `win-rate estimates ${samples} sample${samples === 1 ? '' : 's'}, average guess ${predictedPct}%, actual ${actualPct}%, MAE ${maePct} percentage points, MSE ${msePctSquared} squared percentage points; ${reliable ? 'sample count meets the reference threshold' : 'small sample; no strong conclusion'}; buckets ${buckets}`,
   selfReviewHoldem: (hands, wins, splits, losses, net, estimate) =>
     `Recent form (Hold'em self-record, last ${hands} hand${hands === 1 ? '' : 's'}): ${wins}W / ${splits}P / ${losses}L, net ${net}${estimate ? `; ${estimate}` : ''}.`,
   selfReviewOldMaid: (games, wins, losses, estimate) =>
