@@ -109,6 +109,51 @@ async function pair(game: string, engine: RemoteBlackjack | RemoteOldMaid | Remo
 }
 
 describe('联机决策与终局同步', () => {
+  it('德州联机两端按本机视角展示参考，旧端缺字段仍可行动', async () => {
+    const hd = new RemoteHoldem({ bigBlind: 10, bankChips: 500, playerChips: 300, streetCap: 50 });
+    const p = await pair('holdem', hd);
+    const bankEvents: string[] = [], guestEvents: string[] = [], waitingEvents: string[] = [];
+    Object.assign(p.bank, { onlineEvent: (_: string, __: string, text: string) => bankEvents.push(text) });
+    Object.assign(p.guest, {
+      onlineEvent: (_: string, __: string, text: string) => guestEvents.push(text),
+      onlineEventSilent: (_: string, __: string, text: string) => waitingEvents.push(text),
+    });
+    try {
+      await p.bank['bankDealHand']();
+      expect(bankEvents.at(-1)).toContain('15:5');
+      expect(bankEvents.at(-1)).toContain('SPR 14.50');
+      expect(bankEvents.at(-1)).toContain('raise 到 20（本街总额，本次再付 15');
+      await p.receive();
+      expect(guestEvents).toHaveLength(0);
+      expect(waitingEvents).toHaveLength(1);
+      expect(waitingEvents[0]).not.toMatch(/SPR|底池赔率|尺度/);
+
+      const step = (await p.tool(p.bank, { action: 'state' })).step;
+      expect((await p.tool(p.bank, { action: 'act', act: 'raise', amount: 20, step })).error).toBeUndefined();
+      const guestTurn = p.sent.at(-1)!;
+      // The reference stays in model-facing text, never in wire state.
+      expect(guestTurn).not.toMatch(/SPR|底池赔率|尺度/);
+      expect(parseOnlineMessage(guestTurn)?.kv).toMatchObject({
+        turn: 'you', hole: hd.state!.hole.player.map(formatCard).join(','),
+      });
+      expect(guestTurn).not.toContain(hd.state!.hole.bank.map(formatCard).join(','));
+      await p.receive(guestTurn);
+      expect(guestEvents).toHaveLength(1);
+      expect(guestEvents[0]).toContain('30:10');
+      expect(guestEvents[0]).toContain('SPR 7.00');
+      expect(guestEvents[0]).not.toContain('1 池 raise');
+
+      setSession(p.guest, baseSession('holdem', { peer: ME }));
+      await p.receive(guestTurn.replace(/ myCommitted=\d+/, ''));
+      expect(guestEvents).toHaveLength(2);
+      const legacy = guestEvents[1]!;
+      expect(legacy).toContain('call(跟注 10)');
+      expect(legacy).not.toMatch(/SPR|底池赔率|尺度/);
+      const legacyStep = (await p.tool(p.guest, { action: 'state' })).step;
+      expect((await p.tool(p.guest, { action: 'act', act: 'call', step: legacyStep })).sent).toBe(true);
+    } finally { await p.close(); }
+  });
+
   it('21 点重复状态只请求一次，重复和迟到的回复不再要牌，下一次合法要牌仍有效', async () => {
     const bj = new RemoteBlackjack({ bankChips: 500, playerChips: 500, minBet: 10, maxBet: 100, dealerHitsSoft17: false,
       deck: [5, 2, 9, 8, 3, 4].map((rank, i) => ({ rank, suit: i % 4 })) });

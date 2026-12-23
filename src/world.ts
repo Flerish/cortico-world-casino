@@ -28,7 +28,7 @@ import { RemoteBlackjack } from './remote-blackjack.ts';
 import { RemoteOldMaid } from './remote-oldmaid.ts';
 import { RemoteHoldem, type RemoteHoldemAct } from './remote-holdem.ts';
 import { blackjackActionError, blackjackBetError, blackjackHandResult, blackjackInsuranceError, blackjackOpeningDisposition, type BlackjackOutcome } from './games/blackjack/rules.ts';
-import { type HoldemBettingRange, holdemBettingRange, holdemDisplayedPot, holdemSettlement, holdemWagerError } from './games/holdem/rules.ts';
+import { type HoldemBettingInput, type HoldemBettingRange, type HoldemScaleReference, holdemBettingRange, holdemDisplayedPot, holdemScaleReference, holdemSettlement, holdemWagerError } from './games/holdem/rules.ts';
 import { modelText, readModelLanguage, readOwnerLabel, type ModelText } from './model-text.ts';
 import {
   freshHanafudaDeck,
@@ -1369,8 +1369,14 @@ export class CasinoWorld implements World {
     if (engine.phase === 'bank') {
       const toCall = Math.max(0, Number(session.lastState.toCall ?? 0));
       const minR = session.lastState.minRaise ?? '?';
-      this.requestMove(session, `[星邮联机] 轮到你行动(庄家):街 ${session.lastState.street} · 池 ${session.lastState.pot} · 需跟 ${toCall} · 最小加注增量 ${minR} · 你的筹码 ${session.lastState.myChips ?? '?'} · 对方筹码 ${session.lastState.oppChips ?? '?'} · 你的底牌 ${session.lastState.hole ?? '?'} · 公共牌 ${session.lastState.board ?? '无'}。用 casino_online 的 act 行动:${RemoteHoldem.actionHint(session.lastState)}。`, at);
+      const text = `[星邮联机] 轮到你行动(庄家):街 ${session.lastState.street} · 池 ${session.lastState.pot} · 需跟 ${toCall} · 最小加注增量 ${minR} · 你的筹码 ${session.lastState.myChips ?? '?'} · 对方筹码 ${session.lastState.oppChips ?? '?'} · 你的底牌 ${session.lastState.hole ?? '?'} · 公共牌 ${session.lastState.board ?? '无'}。`;
+      this.requestMove(session, this.onlineHoldemDecisionText(text, session.lastState), at);
     }
+  }
+
+  private onlineHoldemDecisionText(text: string, kv: Record<string, string>): string {
+    return [`${text}用 casino_online 的 act 行动:${RemoteHoldem.actionHint(kv)}。`,
+      ...this.holdemScaleLines(this.mt(), RemoteHoldem.scaleReference(kv))].join('\n');
   }
 
   private myBotId(): string { return this.starpost!.client.botId; }
@@ -1495,7 +1501,7 @@ export class CasinoWorld implements World {
           // 成牌/听牌由本机按自己的底牌与公共牌现算:不加协议字段,与本地状态文本同一套写法。
           const insight = kv.turn === 'you' ? this.holdemInsightLines(this.mt(), parseCardList(kv.hole), parseCardList(kv.board)) : [];
           const text = `[星邮联机] ${kv.turn === 'you' ? '轮到你行动' : '庄家行动中'}:街 ${kv.street} · 池 ${kv.pot} · 需跟 ${toCall} · 最小加注增量 ${minR} · 你的筹码 ${kv.myChips ?? '?'} · 对方筹码 ${kv.oppChips ?? '?'} · 你的底牌 ${kv.hole} · 公共牌 ${kv.board}。${insight.join('')}`;
-          if (kv.turn === 'you') this.requestMove(session, `${text}用 casino_online 的 act 行动:${RemoteHoldem.actionHint(kv)}。`, at);
+          if (kv.turn === 'you') this.requestMove(session, this.onlineHoldemDecisionText(text, kv), at);
           else pushSilent('casino.online_state', text);
           return;
         }
@@ -3439,13 +3445,13 @@ export class CasinoWorld implements World {
     return this.holdemAction('ai', args).then((r) => r.text);
   }
 
-  private holdemRange(h: HoldemState, actor: 'ai' | 'player'): HoldemBettingRange {
+  private holdemBettingInput(h: HoldemState, actor: 'ai' | 'player'): HoldemBettingInput {
     const seat = h[actor];
-    return holdemBettingRange({
+    return {
       currentBet: h.currentBet, street: seat.street, available: this.holdemAvail(seat, actor),
       bigBlind: this.holdemBlinds().bb, minRaise: h.minRaise, streetCap: this.opts.cfg.maxBet,
       opponentAllIn: h[actor === 'ai' ? 'player' : 'ai'].allIn,
-    });
+    };
   }
 
   private holdemOptions(mt: ModelText, range: HoldemBettingRange): string {
@@ -3459,6 +3465,29 @@ export class CasinoWorld implements World {
     }
     const reason = range.closed ? ` (${mt.holdemClosed[range.closed]})` : '';
     return mt.holdemOptions(range.toCall, choices.join(' / ') + reason);
+  }
+
+  private holdemScaleLines(mt: ModelText, scale: HoldemScaleReference | null): string[] {
+    if (!scale) return [];
+    const lines: string[] = [];
+    if (scale.breakEvenEquity !== null) {
+      lines.push(mt.holdemCallOdds(scale.potBeforeCall, scale.callPay, (scale.breakEvenEquity * 100).toFixed(1)));
+    }
+    lines.push(mt.holdemSpr(scale.effectiveStackAfterCall, scale.sprAfterCall.toFixed(2)));
+    if (scale.examples.length) {
+      lines.push(mt.holdemScaleExamples(scale.examples.map(({ fraction, amount, additional }) => scale.wager === 'raise'
+        ? mt.holdemScaleRaise(fraction, amount, additional) : mt.holdemScaleBet(fraction, amount)).join(' / ')));
+    }
+    return lines;
+  }
+
+  private holdemDecisionLines(mt: ModelText, h: HoldemState): string[] {
+    const betting = this.holdemBettingInput(h, 'ai');
+    const range = holdemBettingRange(betting);
+    return [this.holdemOptions(mt, range), ...this.holdemScaleLines(mt, holdemScaleReference({
+      ...betting, committed: h.ai.committed, opponentCommitted: h.player.committed,
+      opponentAvailable: this.holdemAvail(h.player, 'player'),
+    }, range))];
   }
 
   /** 德州状态(toolTable 的 holdem 分支):轮到谁、底池、底牌与公共牌。 */
@@ -3484,7 +3513,7 @@ export class CasinoWorld implements World {
     if (h.round > 0 && !h.winner) {
       lines.push(mt.holdemStatusPot(pot, h.ai.committed, h.player.committed));
       if (h.toAct === 'ai' && h.phase !== 'runout' && h.phase !== 'idle') {
-        lines.push(this.holdemOptions(mt, this.holdemRange(h, 'ai')));
+        lines.push(...this.holdemDecisionLines(mt, h));
       }
     }
     if (h.ai.cards.length) lines.push(mt.holdemYourHole(this.cards(h.ai.cards)));
@@ -3638,7 +3667,7 @@ export class CasinoWorld implements World {
     const h = this.state!.holdem!;
     const pot = this.holdemMatchedPot();
     const phaseName = mt.holdemPhaseName[h.phase] ?? '';
-    const options = this.holdemOptions(mt, this.holdemRange(h, 'ai'));
+    const options = this.holdemDecisionLines(mt, h).join('\n');
     const text = `${mt.holdemTurnNotify(h.round, phaseName, pot)}\n${options}`;
     // 近况只在翻牌前首次轮到时带一次,避免每次行动都重复同一段自我记录。
     const reviewLine = h.phase === 'preflop' ? this.selfReviewLine(mt, 'holdem') : '';
@@ -3706,7 +3735,7 @@ export class CasinoWorld implements World {
     const avail = this.holdemAvail(seat, actor);
     const cap = this.opts.cfg.maxBet;
     const { bb } = this.holdemBlinds();
-    const range = this.holdemRange(h, actor);
+    const range = holdemBettingRange(this.holdemBettingInput(h, actor));
     const toCall = range.toCall;
     const reject = (reason = ''): OpResult => ({ ok: false, text: reason + this.holdemOptions(mt, range) });
 

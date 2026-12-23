@@ -27,6 +27,56 @@ export interface HoldemBettingRange {
   shortAllIn: boolean;
 }
 
+export interface HoldemScaleInput extends HoldemBettingInput {
+  committed: number;
+  opponentCommitted: number;
+  opponentAvailable: number;
+}
+
+const POT_FRACTIONS = [['1/3', 1 / 3], ['1/2', 1 / 2], ['2/3', 2 / 3], ['1', 1]] as const;
+
+export interface HoldemScaleReference {
+  callPay: number;
+  potBeforeCall: number;
+  breakEvenEquity: number | null;
+  effectiveStackAfterCall: number;
+  sprAfterCall: number;
+  wager: HoldemBettingRange['wager'];
+  examples: { fraction: typeof POT_FRACTIONS[number][0]; amount: number; additional: number }[];
+}
+
+/** Actor's view only. Ignore incomplete/inconsistent snapshots rather than guessing. */
+export function holdemScaleReference(input: HoldemScaleInput, range = holdemBettingRange(input)): HoldemScaleReference | null {
+  const { committed, opponentCommitted, currentBet, street, available, opponentAvailable, bigBlind, minRaise, streetCap } = input;
+  if (![committed, opponentCommitted, currentBet, street, available, opponentAvailable, bigBlind, minRaise, streetCap]
+    .every(n => Number.isFinite(n) && n >= 0)) return null;
+  // The previous streets are matched in heads-up. Allow floating-point residue in chip balances.
+  if (available <= 0 || bigBlind <= 0 || minRaise <= 0 || committed < street || street > currentBet
+    || Math.abs(opponentCommitted - committed - range.toCall) > 1e-9) return null;
+  const { callPay, wager } = range;
+  // Excess chips on the higher side are returned, not part of the price being offered.
+  const potAfterCall = 2 * Math.min(committed + callPay, opponentCommitted);
+  if (!Number.isFinite(potAfterCall) || potAfterCall <= 0) return null;
+  const effectiveStackAfterCall = Math.min(available - callPay, opponentAvailable);
+  const examples: HoldemScaleReference['examples'] = [];
+  if (wager) {
+    for (const [fraction, multiplier] of POT_FRACTIONS) {
+      const increment = Math.round(potAfterCall * multiplier);
+      if (increment <= 0) continue;
+      const amount = wager === 'raise' ? currentBet + increment : increment;
+      if (holdemWagerError({ kind: wager, amount, currentBet, street, available, streetCap,
+        minTo: range.minTo, allInTarget: range.allInTarget, shortAllIn: range.shortAllIn }) === null) {
+        examples.push({ fraction, amount, additional: wager === 'raise' ? amount - street : amount });
+      }
+    }
+  }
+  return {
+    callPay, potBeforeCall: potAfterCall - callPay,
+    breakEvenEquity: callPay > 0 ? callPay / potAfterCall : null,
+    effectiveStackAfterCall, sprAfterCall: effectiveStackAfterCall / potAfterCall, wager, examples,
+  };
+}
+
 /** Compute legal monetary bounds. `available` is remaining chips in either accounting model. */
 export function holdemBettingRange(input: HoldemBettingInput): HoldemBettingRange {
   const currentBet = Math.max(0, input.currentBet);

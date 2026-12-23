@@ -6,7 +6,7 @@
  * 单街封顶 streetCap 与本地德州一致(默认 maxBet);raise 的 amount 语义为"本街投入到的总额"。
  */
 import { bestPokerHand, comparePokerHands, formatCard, freshDeck, shuffled, type Card } from './cards.ts';
-import { holdemBettingRange, holdemSettlement, holdemWagerError } from './games/holdem/rules.ts';
+import { holdemBettingRange, holdemScaleReference, holdemSettlement, holdemWagerError, type HoldemBettingInput, type HoldemScaleReference } from './games/holdem/rules.ts';
 
 export interface RemoteHoldemOptions {
   bigBlind: number;
@@ -285,19 +285,40 @@ export class RemoteHoldem {
 
   get bet(): number { return this.state?.currentBet ?? 0; }
 
-  /** 由同一份本机视角生成提示，大盲不欠注时仍属于加注。 */
-  static actionHint(kv: Record<string, string>): string {
+  private static bettingInput(kv: Record<string, string>): HoldemBettingInput {
     const call = Number(kv.toCall ?? 0);
     const paid = Number(kv.myStreet ?? 0);
-    const range = holdemBettingRange({
+    return {
       currentBet: paid + call,
       street: paid,
       available: Number(kv.myChips ?? 0),
+      // When the street has no wager, minRaise is reset to the table's big blind.
       bigBlind: Number(kv.minRaise ?? 0),
       minRaise: Number(kv.minRaise ?? 0),
       streetCap: Number(kv.cap ?? 0),
       opponentAllIn: kv.oppAllIn === 'true',
-    });
+    };
+  }
+
+  /** Both seats consume their own view; old peers keep the existing action hint only. */
+  static scaleReference(kv: Record<string, string>): HoldemScaleReference | null {
+    if (kv.turn !== 'you' || !['preflop', 'flop', 'turn', 'river'].includes(kv.street)) return null;
+    const amounts = [kv.toCall, kv.myStreet, kv.oppStreet, kv.myChips, kv.oppChips,
+      kv.myCommitted, kv.oppCommitted, kv.minRaise, kv.cap, kv.pot];
+    if (amounts.some(value => value === undefined || !/^\d+(?:\.\d+)?$/.test(value))) return null;
+    const betting = RemoteHoldem.bettingInput(kv);
+    const committed = Number(kv.myCommitted);
+    const opponentCommitted = Number(kv.oppCommitted);
+    const opponentAvailable = Number(kv.oppChips);
+    if (betting.currentBet !== Number(kv.oppStreet)
+      || Math.abs(committed + opponentCommitted - Number(kv.pot)) > 1e-9
+      || kv.oppAllIn !== String(opponentAvailable === 0)) return null;
+    return holdemScaleReference({ ...betting, committed, opponentCommitted, opponentAvailable });
+  }
+
+  /** 由同一份本机视角生成提示，大盲不欠注时仍属于加注。 */
+  static actionHint(kv: Record<string, string>): string {
+    const range = holdemBettingRange(RemoteHoldem.bettingInput(kv));
     const actions = ['fold(弃牌)'];
     if (range.canCheck) actions.push('check(过牌)');
     if (range.canCall) actions.push(`call(跟注 ${range.callPay}${range.callAllIn ? '，全押' : ''})`);

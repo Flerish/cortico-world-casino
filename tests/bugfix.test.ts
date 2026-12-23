@@ -8,7 +8,7 @@ import { parseOnlineMessage } from '../src/online-protocol.ts';
 import { RemoteBlackjack } from '../src/remote-blackjack.ts';
 import { RemoteHoldem } from '../src/remote-holdem.ts';
 import { blackjackActionError, blackjackBetError, blackjackHandResult, blackjackInsuranceError, blackjackOpeningDisposition } from '../src/games/blackjack/rules.ts';
-import { holdemBettingRange, holdemDisplayedPot, holdemSettlement, holdemWagerError } from '../src/games/holdem/rules.ts';
+import { holdemBettingRange, holdemDisplayedPot, holdemScaleReference, holdemSettlement, holdemWagerError } from '../src/games/holdem/rules.ts';
 import { CASINO_TOOL_DECLS, CasinoWorld } from '../src/world.ts';
 import { CASINO } from '../src/definition.ts';
 import { fakeWorldContext } from 'cortico/extensions/dry-mount.ts';
@@ -137,6 +137,71 @@ describe('德州共享规则函数', () => {
   it('本地展示底池继续把未行动的大盲视为已在池内', () => {
     expect(holdemDisplayedPot({ committedA: 5, committedB: 10, streetA: 5, streetB: 10, actedA: false, actedB: false, allInA: false, allInB: false })).toBe(15);
     expect(holdemDisplayedPot({ committedA: 25, committedB: 10, streetA: 25, streetB: 10, actedA: true, actedB: false, allInA: false, allInB: false })).toBe(20);
+  });
+});
+
+describe('德州下注尺度参考', () => {
+  const base = { currentBet: 30, street: 10, committed: 50, opponentCommitted: 70,
+    available: 320, opponentAvailable: 210, bigBlind: 10, minRaise: 20, streetCap: 120 };
+  it('按跟注后成交池计算赔率与尺度，不混用加注总额和追加额', () => {
+    expect(holdemScaleReference(base)).toEqual({
+      callPay: 20, potBeforeCall: 120, breakEvenEquity: 1 / 7,
+      effectiveStackAfterCall: 210, sprAfterCall: 1.5, wager: 'raise', examples: [
+        { fraction: '1/3', amount: 77, additional: 67 },
+        { fraction: '1/2', amount: 100, additional: 90 },
+      ],
+    });
+    expect(holdemScaleReference({ ...base, streetCap: 30 })?.examples).toEqual([]);
+    expect(holdemScaleReference({ ...base, streetCap: 0 })?.examples).toEqual([
+      { fraction: '1/3', amount: 77, additional: 67 },
+      { fraction: '1/2', amount: 100, additional: 90 },
+      { fraction: '2/3', amount: 123, additional: 113 },
+      { fraction: '1', amount: 170, additional: 160 },
+    ]);
+  });
+
+  it.each([false, true])('短码跟注只争夺匹配额，对手全押=%s', (opponentAllIn) => {
+    const result = holdemScaleReference({ ...base, available: 8, opponentAllIn,
+      opponentAvailable: opponentAllIn ? 0 : base.opponentAvailable });
+    expect(result).toEqual({ callPay: 8, potBeforeCall: 108, breakEvenEquity: 8 / 116,
+      effectiveStackAfterCall: 0, sprAfterCall: 0, wager: null, examples: [] });
+  });
+
+  it('无需跟注时不显示门槛，首注示例仍按最小额、封顶与短码校验', () => {
+    const open = { ...base, currentBet: 0, street: 0, committed: 15, opponentCommitted: 15,
+      minRaise: 10, streetCap: 20, opponentAvailable: 80 };
+    expect(holdemScaleReference(open)).toEqual({ callPay: 0, potBeforeCall: 30, breakEvenEquity: null,
+      effectiveStackAfterCall: 80, sprAfterCall: 80 / 30, wager: 'bet', examples: [
+        { fraction: '1/3', amount: 10, additional: 10 }, { fraction: '1/2', amount: 15, additional: 15 },
+        { fraction: '2/3', amount: 20, additional: 20 },
+      ] });
+    const short = { ...open, committed: 6, opponentCommitted: 6, available: 8 };
+    expect(holdemScaleReference(short)?.examples).toEqual([{ fraction: '2/3', amount: 8, additional: 8 }]);
+    expect(holdemScaleReference({ ...short, available: 0 })).toBeNull();
+    expect(holdemScaleReference({ ...open, committed: 0, opponentCommitted: 0 })).toBeNull();
+  });
+
+  it('只有精确命中规则许可的短码全押时才保留该加注尺度', () => {
+    const short = { ...base, street: 5, committed: 5, opponentCommitted: 30, available: 45, minRaise: 25 };
+    expect(holdemScaleReference(short)?.examples).toEqual([{ fraction: '1/3', amount: 50, additional: 45 }]);
+    expect(holdemScaleReference({ ...short, streetCap: 49 })?.examples).toEqual([]);
+  });
+
+  it('联机翻牌首注沿用大盲最小额，不用缺失或矛盾的账面字段猜测尺度', () => {
+    const e = new RemoteHoldem({ bigBlind: 10, streetCap: 100, bankChips: 300, playerChips: 300 });
+    e.startHand();
+    e.bankAct('call');
+    e.playerAct('check');
+    const kv = Object.fromEntries(e.stateParts().map(part => part.split('=')));
+    expect(kv.street).toBe('flop');
+    expect(RemoteHoldem.scaleReference(kv)).toMatchObject({
+      breakEvenEquity: null, wager: 'bet', examples: [
+        { fraction: '1/2', amount: 10 }, { fraction: '2/3', amount: 13 }, { fraction: '1', amount: 20 },
+      ],
+    });
+    for (const override of [{ pot: '21' }, { oppStreet: '2' }, { oppAllIn: 'true' }, { cap: '' }, { turn: 'bank' }]) {
+      expect(RemoteHoldem.scaleReference({ ...kv, ...override })).toBeNull();
+    }
   });
 });
 

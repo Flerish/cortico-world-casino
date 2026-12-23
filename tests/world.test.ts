@@ -75,6 +75,32 @@ describe('德州动作契约', () => {
     } finally { await world.stop(); }
   });
 
+  it.each(['zh', 'en'])('状态与回合通知一致显示盲注赔率及合法尺度（%s）', async (language) => {
+    const deploymentDir = join(scratchDir, 'deployment');
+    mkdirSync(deploymentDir, { recursive: true });
+    writeFileSync(join(deploymentDir, 'config.json'), JSON.stringify({ language }), 'utf8');
+    rigTable({ game: 'holdem', holdem: { button: 'ai' } });
+    const world = worldWith(zeroRng);
+    const host = new FakeHost();
+    await world.start(host);
+    const status = () => tool(world, 'casino_table', { action: 'status' });
+    try {
+      await act(world, 'deal');
+      const turn = host.events.filter(e => e.type === 'holdem.turn').at(-1)!.text;
+      for (const text of [turn, await status()]) {
+        expect(text).toContain(language === 'en' ? 'Pot odds' : '底池赔率');
+        expect(text).toContain('15:5');
+        expect(text).toContain('25.0%');
+        expect(text).toContain('SPR 49.50');
+        expect(text).toContain(language === 'en' ? 'raise to 20 (street total; pay 15' : 'raise 到 20（本街总额，本次再付 15');
+      }
+      await tool(world, 'holdem_act', { action: 'call' });
+      expect(await status()).not.toContain('SPR');
+      await act(world, 'fold');
+      expect(await status()).not.toContain('SPR');
+    } finally { await world.stop(); }
+  });
+
   it('大盲无欠注时可过牌或不足额全押，历史按需展示公开流水且兼容旧手', async () => {
     rigTable({ game: 'holdem', aiChips: 15 });
     const world = worldWith(zeroRng);
