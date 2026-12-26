@@ -215,6 +215,19 @@ const zh = {
   holdemActRaiseName: '加注',
   holdemActionLogLine: (phase: string, actor: string, action: string, amount: string) => `${phase} ${actor}${action}${amount ? ` ${amount}` : ''}`,
   holdemOpponentFacts: (folded: number, faced: number, continued: number) => `本场对手面对下注的反应:弃牌 ${folded}/${faced},继续 ${continued}/${faced}(仅记录成功决策,不据此推断策略)。`,
+  // ── 施压记录:只记 AI 主动下注/加注过的对局的结果,不判断意图,弃牌局不涉及牌力。──
+  holdemCatName: ['高牌', '一对', '两对', '三条', '顺子', '同花', '葫芦', '四条', '同花顺'],
+  holdemPressureMadeCount: (name: string, won: number, lost: number, tied: number) => `${name} ${won}胜${lost}负${tied ? `、${tied}平` : ''}`,
+  holdemPressureFacts: (hands: number, wonByFold: number, foldedLater: number, showdown: number, won: number, lost: number, tied: number, made: string, reliable: boolean) =>
+    `本场施压记录(你主动下注/加注过的对局,只记结果):共 ${hands} 手——对手弃牌收池 ${wonByFold}、你随后弃牌 ${foldedLater}、进入摊牌 ${showdown}(赢 ${won}、被更强牌击败 ${lost}、平分 ${tied})${made ? `;摊牌时你的成牌:${made}` : ''}。${reliable ? '' : '样本较少,不作强结论。'}`,
+  holdemPressureHandOutcome: {
+    wonByFold: '对手弃牌,你收池',
+    foldedLater: '你随后弃牌',
+    showdownWon: '摊牌获胜',
+    showdownLost: '摊牌被更强牌击败',
+    showdownTied: '摊牌平分',
+  },
+  holdemPressureHandNote: (outcome: string) => `施压记录:本手你主动下注/加注过——${outcome}。`,
   holdemHandOver: '这一手已经结束了,等{{owner}}发下一手。',
   holdemDealFirst: '还没发牌,{{owner}}点「发下一手」开始。',
   holdemDealing: '牌正在发,稍等。',
@@ -572,6 +585,18 @@ const en: ModelText = {
   holdemActRaiseName: 'raise',
   holdemActionLogLine: (phase, actor, action, amount) => `${phase} ${actor} ${action}${amount ? ` ${amount}` : ''}`,
   holdemOpponentFacts: (folded, faced, continued) => `Opponent responses to bets this match: folded ${folded}/${faced}, continued ${continued}/${faced} (successful decisions only; no strategy inferred).`,
+  holdemCatName: ['high card', 'one pair', 'two pair', 'three of a kind', 'straight', 'flush', 'full house', 'four of a kind', 'straight flush'],
+  holdemPressureMadeCount: (name, won, lost, tied) => `${name} ${won}W/${lost}L${tied ? `/${tied}T` : ''}`,
+  holdemPressureFacts: (hands, wonByFold, foldedLater, showdown, won, lost, tied, made, reliable) =>
+    `Pressure record this match (hands where you bet or raised; outcomes only): ${hands} hand${hands === 1 ? '' : 's'} - opponent folded and you took the pot ${wonByFold}, you folded later ${foldedLater}, went to showdown ${showdown} (won ${won}, beaten by a stronger hand ${lost}, split ${tied})${made ? `; your shown hand at showdown: ${made}` : ''}. ${reliable ? '' : 'Small sample; no strong conclusion.'}`,
+  holdemPressureHandOutcome: {
+    wonByFold: 'opponent folded, you took the pot',
+    foldedLater: 'you folded later',
+    showdownWon: 'won at showdown',
+    showdownLost: 'beaten by a stronger hand at showdown',
+    showdownTied: 'split at showdown',
+  },
+  holdemPressureHandNote: (outcome) => `Pressure record: you bet or raised this hand - ${outcome}.`,
   holdemHandOver: 'This hand is over; wait for {{owner}} to deal the next one.',
   holdemDealFirst: 'No cards out yet; {{owner}} taps "Deal next hand" to start.',
   holdemDealing: 'Cards are being dealt; wait a moment.',

@@ -236,6 +236,29 @@ it('德州桌面事务写入失败时保留已结算事务，重试只恢复一�
   expect(loadSelfReview(ctx.dataDir).holdem).toEqual(reviews);
 });
 
+it('德州施压对局结算时桌面写入失败，重试与重启后施压统计只累计一次', async () => {
+  pendingHoldemFold();
+  const host = new FakeHost();
+  const world = await start(host);
+  await tool(world, 'holdem_act', { action: 'raise', amount: 40 }); // AI 施压，轮到{{owner}}
+  const blocker = join(ctx.dataDir, 'casino-table.json.tmp');
+  mkdirSync(blocker);
+  try {
+    await expect(act(world, 'fold')).rejects.toThrow();
+    // 结算已在内存完成但桌面没落盘：存档仍是结算前的样子。
+    expect(saved()).toMatchObject({ holdem: { phase: 'preflop', winner: null } });
+    expect(saved().holdem!.pressureStats).toBeUndefined();
+    expect(host.events.filter((event) => event.type === 'holdem.result')).toHaveLength(0);
+  } finally {
+    rmdirSync(blocker);
+  }
+  await tool(world, 'casino_table', { action: 'status' });
+  const first = saved();
+  expect(first).toMatchObject({ holdem: { winner: 'ai', pressureStats: { hands: 1, wonByFold: 1 } } });
+  await start();
+  expect(saved()).toEqual(first);
+});
+
 it('场次文件写入失败后重启补写，重复重启不会新增第二条归档', async () => {
   const table = newTable(chips);
   table.game = table.seatsOwner = 'blackjack';

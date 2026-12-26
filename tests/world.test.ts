@@ -127,6 +127,139 @@ describe('德州动作契约', () => {
   });
 });
 
+describe('德州施压记录', () => {
+  it('AI 主动下注后对手弃牌只记收池结果:状态与结算事件一致,面板快照和每手记录不带施压信息', async () => {
+    rigTable({ game: 'holdem' });
+    const world = worldWith(zeroRng);
+    const host = new FakeHost();
+    await world.start(host);
+    try {
+      await act(world, 'deal');
+      expect(await tool(world, 'casino_table', { action: 'status' })).not.toContain('本场施压记录');
+      await act(world, 'call');
+      await tool(world, 'holdem_act', { action: 'check' }); // 进翻牌,AI(非庄位)先行动
+      expect(host.events.filter(e => e.type === 'holdem.turn').at(-1)!.text).not.toContain('本场施压记录');
+      await tool(world, 'holdem_act', { action: 'bet', amount: 20 }); // AI 施压
+      await act(world, 'fold'); // {{owner}} 弃牌
+      const status = await tool(world, 'casino_table', { action: 'status' });
+      expect(status).toContain('本场施压记录(你主动下注/加注过的对局,只记结果):共 1 手——对手弃牌收池 1、你随后弃牌 0、进入摊牌 0(赢 0、被更强牌击败 0、平分 0)。样本较少,不作强结论。');
+      expect(status).not.toContain('摊牌时你的成牌');
+      expect(status).toContain('伙伴底牌 2 张(背面)'); // 弃牌局仍不亮 AI 底牌
+      expect(host.events.filter(e => e.type === 'holdem.result').at(-1)!.text).toContain('施压记录:本手你主动下注/加注过——对手弃牌,你收池。');
+      // 主人动作的通知只报动作本身。
+      expect(host.events.filter(e => e.type === 'holdem.action').some(e => e.text.includes('施压记录'))).toBe(false);
+      const saved = loadTable(dataDir())!.holdem!;
+      const zeros = Array.from({ length: 9 }, () => ({ won: 0, lost: 0, tied: 0 }));
+      expect(saved.pressureStats).toEqual({ hands: 1, wonByFold: 1, foldedLater: 0, showdownWon: 0, showdownLost: 0, showdownTied: 0, made: zeros });
+      // 每手记录不加字段:统计可由已保存的流水与摊牌结果复算。
+      expect(Object.keys(saved.history[0]!).sort()).toEqual(['actionLog', 'aiHole', 'at', 'board', 'by', 'delta', 'playerHole', 'pot', 'round', 'settlementId', 'winner']);
+      // 面板快照不下发这段模型侧文字。
+      expect(JSON.stringify(await omState(world))).not.toContain('施压记录');
+    } finally { await world.stop(); }
+  });
+
+  it.each(['zh', 'en'])('AI 下注被跟到摊牌后落败:记被更强牌击败与成牌类别,下一手只在翻牌前回合事件带一次（%s）', async (language) => {
+    const deploymentDir = join(scratchDir, 'deployment');
+    mkdirSync(deploymentDir, { recursive: true });
+    writeFileSync(join(deploymentDir, 'config.json'), JSON.stringify({ language }), 'utf8');
+    // 沿用「限注跟注打满四街」的牌靴:AI 只有高牌 Q,摊牌输给{{owner}}的 A 高同花。
+    const used: Card[] = [
+      card(1, 0), card(11, 1), card(13, 0), card(12, 1),
+      card(2, 0), card(3, 0), card(4, 0), card(5, 0), card(9, 1),
+    ];
+    const rest: Card[] = [];
+    for (let suit = 0; suit < 4; suit++) {
+      for (let rank = 1; rank <= 13; rank++) {
+        if (!used.some((c) => c.rank === rank && c.suit === suit)) rest.push(card(rank, suit));
+      }
+    }
+    rigTable({ game: 'holdem', shoe: [...used, ...rest] });
+    const world = worldWith(zeroRng);
+    const host = new FakeHost();
+    await world.start(host);
+    try {
+      await act(world, 'deal');
+      await act(world, 'call');
+      await tool(world, 'holdem_act', { action: 'check' });
+      await tool(world, 'holdem_act', { action: 'bet', amount: 20 }); // 翻牌 AI 施压
+      await act(world, 'call');
+      await tool(world, 'holdem_act', { action: 'check' });
+      await act(world, 'check');
+      await tool(world, 'holdem_act', { action: 'check' });
+      await act(world, 'check'); // 摊牌,{{owner}} 赢
+      const facts = language === 'en' ? 'Pressure record this match' : '本场施压记录';
+      const expected = language === 'en'
+        ? 'Pressure record this match (hands where you bet or raised; outcomes only): 1 hand - opponent folded and you took the pot 0, you folded later 0, went to showdown 1 (won 0, beaten by a stronger hand 1, split 0); your shown hand at showdown: high card 0W/1L. Small sample; no strong conclusion.'
+        : '本场施压记录(你主动下注/加注过的对局,只记结果):共 1 手——对手弃牌收池 0、你随后弃牌 0、进入摊牌 1(赢 0、被更强牌击败 1、平分 0);摊牌时你的成牌:高牌 0胜1负。样本较少,不作强结论。';
+      expect(await tool(world, 'casino_table', { action: 'status' })).toContain(expected);
+      expect(host.events.filter(e => e.type === 'holdem.result').at(-1)!.text)
+        .toContain(language === 'en' ? 'Pressure record: you bet or raised this hand - beaten by a stronger hand at showdown.' : '施压记录:本手你主动下注/加注过——摊牌被更强牌击败。');
+      const stats = loadTable(dataDir())!.holdem!.pressureStats!;
+      expect(stats).toMatchObject({ hands: 1, showdownLost: 1 });
+      expect(stats.made[0]).toEqual({ won: 0, lost: 1, tied: 0 });
+      // 下一手庄位轮到 AI:翻牌前轮到 AI 的事件带一次,翻牌后不再重复。
+      const before = host.events.length;
+      await act(world, 'deal');
+      const turns = () => host.events.slice(before).filter(e => e.type === 'holdem.turn').map(e => e.text);
+      expect(turns()).toHaveLength(1);
+      expect(turns()[0]).toContain(facts);
+      await tool(world, 'holdem_act', { action: 'call' });
+      await act(world, 'check'); // 翻牌前大盲过牌 → 翻牌,{{owner}} 先行动
+      await act(world, 'check'); // 轮到 AI
+      expect(turns()).toHaveLength(2);
+      expect(turns()[1]).not.toContain(facts);
+      expect(loadTable(dataDir())!.holdem!.pressureStats).toEqual(stats);
+    } finally { await world.stop(); }
+  });
+
+  it('AI 施压后被反加注选择弃牌:记随后弃牌,不记牌力', async () => {
+    rigTable({ game: 'holdem' });
+    const world = worldWith(zeroRng);
+    const host = new FakeHost();
+    await world.start(host);
+    try {
+      await act(world, 'deal');
+      await act(world, 'call');
+      await tool(world, 'holdem_act', { action: 'check' });
+      await tool(world, 'holdem_act', { action: 'bet', amount: 20 }); // AI 施压
+      await act(world, 'raise', { amount: 40 }); // {{owner}} 反加注
+      const receipt = await tool(world, 'holdem_act', { action: 'fold' }); // AI 弃牌
+      expect(receipt).toContain('施压记录:本手你主动下注/加注过——你随后弃牌。');
+      expect(receipt).not.toContain('成牌:');
+      expect(await tool(world, 'casino_table', { action: 'status' })).toContain('共 1 手——对手弃牌收池 0、你随后弃牌 1、进入摊牌 0');
+      expect(loadTable(dataDir())!.holdem!.pressureStats).toMatchObject({ hands: 1, foldedLater: 1, wonByFold: 0 });
+    } finally { await world.stop(); }
+  });
+
+  it('旧存档没有施压统计时不显示;连续施压收池逐手累计,满 10 手后不再提示样本较少', async () => {
+    rigTable({ game: 'holdem' });
+    const file = join(dataDir(), 'casino-table.json');
+    const legacy = JSON.parse(readFileSync(file, 'utf8')) as TableState;
+    delete legacy.holdem!.pressureStats;
+    writeFileSync(file, JSON.stringify(legacy), 'utf8');
+    const world = worldWith(zeroRng);
+    await world.start(new FakeHost());
+    try {
+      const status = () => tool(world, 'casino_table', { action: 'status' });
+      expect(await status()).not.toContain('本场施压记录');
+      for (let hand = 1; hand <= 10; hand++) {
+        await act(world, 'deal');
+        // 小盲先行动:AI 坐庄就直接加注,否则先让{{owner}}跟注再由 AI 加注。
+        if ((await omState(world)).button === 'ai') await tool(world, 'holdem_act', { action: 'raise', amount: 20 });
+        else {
+          await act(world, 'call');
+          await tool(world, 'holdem_act', { action: 'raise', amount: 20 });
+        }
+        await act(world, 'fold');
+        const text = await status();
+        expect(text).toContain(`共 ${hand} 手——对手弃牌收池 ${hand}、你随后弃牌 0、进入摊牌 0`);
+        expect(text.includes('样本较少,不作强结论')).toBe(hand < 10);
+      }
+      expect(loadTable(dataDir())!.holdem!.pressureStats).toMatchObject({ hands: 10, wonByFold: 10 });
+    } finally { await world.stop(); }
+  });
+});
+
 const CALL = {} as ToolCallContext;
 
 /** rng 恒返 0:抽牌永远抽对方手里的第一张(结果完全可预测)。 */

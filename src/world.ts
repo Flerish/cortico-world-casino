@@ -73,6 +73,7 @@ import {
   type ItemBlackjackState, type ItemId,
 } from './item-blackjack.ts';
 import { holdemInsight } from './holdem-insight.ts';
+import { accumulateHoldemPressure, holdemPressureOutcome, PRESSURE_SAMPLE_MIN } from './holdem-pressure.ts';
 import { holdemEquity } from './holdem-equity.ts';
 import { blackjackOdds } from './blackjack-odds.ts';
 import { BLACKJACK_CHART_H17, BLACKJACK_CHART_S17 } from './blackjack-chart.ts';
@@ -3522,6 +3523,8 @@ export class CasinoWorld implements World {
     lines.push(h.revealHole && h.ai.cards.length ? mt.holdemOwnerHoleShown(this.cards(h.player.cards)) : h.player.cards.length ? mt.holdemOwnerHoleHidden(h.player.cards.length) : mt.holdemOwnerHoleHidden(2));
     lines.push(mt.holdemStatusChips(state.ai.chips, state.player.chips));
     lines.push(...this.holdemActionLines(mt, h));
+    const pressureLine = this.holdemPressureLine(mt, h);
+    if (pressureLine) lines.push(pressureLine);
     const reviewLine = this.selfReviewLine(mt, 'holdem');
     if (reviewLine) lines.push(reviewLine);
     return lines.join('\n');
@@ -3565,6 +3568,20 @@ export class CasinoWorld implements World {
     const stats = h.opponentResponseStats;
     if (stats?.facedBet) lines.push(mt.holdemOpponentFacts(stats.folded, stats.facedBet, stats.continued));
     return lines;
+  }
+
+  /** 本场施压结果(只记 AI 主动下注/加注过的对局的结果);还没有施压对局时不显示。 */
+  private holdemPressureLine(mt: ModelText, h: Pick<HoldemState, 'pressureStats'>): string {
+    const stats = h.pressureStats;
+    if (!stats?.hands || !Array.isArray(stats.made)) return '';
+    const made = stats.made
+      .map((slot, cat) => slot.won + slot.lost + slot.tied
+        ? mt.holdemPressureMadeCount(mt.holdemCatName[cat] ?? String(cat), slot.won, slot.lost, slot.tied) : '')
+      .filter(Boolean)
+      .join('、');
+    const showdown = stats.showdownWon + stats.showdownLost + stats.showdownTied;
+    return mt.holdemPressureFacts(stats.hands, stats.wonByFold, stats.foldedLater, showdown,
+      stats.showdownWon, stats.showdownLost, stats.showdownTied, made, stats.hands >= PRESSURE_SAMPLE_MIN);
   }
 
   /** 德州自己看得到的牌面(底牌 + 公共牌 + 成牌/听牌):状态查询与轮到你的事件共用同一套写法。 */
@@ -3669,8 +3686,10 @@ export class CasinoWorld implements World {
     const phaseName = mt.holdemPhaseName[h.phase] ?? '';
     const options = this.holdemDecisionLines(mt, h).join('\n');
     const text = `${mt.holdemTurnNotify(h.round, phaseName, pot)}\n${options}`;
-    // 近况只在翻牌前首次轮到时带一次,避免每次行动都重复同一段自我记录。
-    const reviewLine = h.phase === 'preflop' ? this.selfReviewLine(mt, 'holdem') : '';
+    // 近况与施压记录只在翻牌前轮到时带一次,避免每次行动都重复同一段跨手记录。
+    const reviewLine = h.phase === 'preflop'
+      ? [this.selfReviewLine(mt, 'holdem'), this.holdemPressureLine(mt, h)].filter(Boolean).join('\n')
+      : '';
     const actionLines = this.holdemActionLines(mt, h);
     void this.host?.pushEvent({
       type: 'holdem.turn',
@@ -3941,11 +3960,11 @@ export class CasinoWorld implements World {
     const madeAi = mt.holdemMadeName(bestAi.rank.cat, bestAi.rank.keys.map(pokerRankLabel));
     const madePlayer = mt.holdemMadeName(bestPlayer.rank.cat, bestPlayer.rank.keys.map(pokerRankLabel));
     const winner = cmp > 0 ? 'ai' : cmp < 0 ? 'player' : 'split';
-    return this.holdemSettle(winner, 'showdown', madeAi, madePlayer);
+    return this.holdemSettle(winner, 'showdown', madeAi, madePlayer, bestAi.rank.cat);
   }
 
   /** 结算:一次性划账(settle 模型),记档、翻庄位、推事件、回 idle(牌面留在桌上)。 */
-  private holdemSettle(winner: 'ai' | 'player' | 'split', by: 'fold' | 'showdown', madeAi: string, madePlayer: string): string {
+  private holdemSettle(winner: 'ai' | 'player' | 'split', by: 'fold' | 'showdown', madeAi: string, madePlayer: string, aiMadeCat: number | null = null): string {
     const mt = this.mt();
     const state = this.state!;
     const h = state.holdem;
@@ -4005,6 +4024,13 @@ export class CasinoWorld implements World {
       h.estimateStats = applied.stats;
       estimateNote = `\n${mt.winRateEstimateHand(applied.handPredicted, applied.handActual)}\n${mt.winRateEstimateMatch(applied.stats.samples, applied.matchPredicted, applied.matchActual)}`;
     }
+    // 施压结果只记事实:弃牌局只看输赢,摊牌局才用双方公开的成牌类别;不涉及下注时的牌力。
+    const pressureOutcome = holdemPressureOutcome({ log: h.actionLog, seat: 'ai', winner, by });
+    let pressureNote = '';
+    if (pressureOutcome) {
+      h.pressureStats = accumulateHoldemPressure(h.pressureStats, pressureOutcome, by === 'showdown' ? aiMadeCat : null);
+      pressureNote = `\n${mt.holdemPressureHandNote(mt.holdemPressureHandOutcome[pressureOutcome])}`;
+    }
     recordHoldem(state, record);
     const review: SelfReviewEntry = { game: 'holdem', record: {
       settlementId,
@@ -4023,7 +4049,7 @@ export class CasinoWorld implements World {
     const board = formatHand(h.community).join(' ') || '—';
     const line = (by === 'fold'
       ? mt.holdemResultFold(h.round, winnerLabel, pot, deltaText, state.ai.chips, state.player.chips, board)
-      : mt.holdemResultShowdown(h.round, madeAi, madePlayer, board, winnerLabel, pot, deltaText, state.ai.chips, state.player.chips)) + estimateNote;
+      : mt.holdemResultShowdown(h.round, madeAi, madePlayer, board, winnerLabel, pot, deltaText, state.ai.chips, state.player.chips)) + estimateNote + pressureNote;
     const finalLine = matchOver ? mt.holdemMatchOver(h.round, state.ai.chips, state.player.chips) : '';
     this.persistSettlement(settlementId, review);
     this.broadcast();

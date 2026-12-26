@@ -143,6 +143,37 @@ export interface HoldemActionRecord {
   raiseTo?: number;
 }
 
+/** 施压 = 成功的主动下注/加注(盲注、跟注、过牌、弃牌不算)。这里只给结果归类,不判断意图。 */
+export type HoldemPressureOutcome =
+  /** 以对手弃牌结束,该方收池。 */
+  | 'wonByFold'
+  /** 该方随后自己弃牌。 */
+  | 'foldedLater'
+  /** 进入摊牌:该方赢 / 被更强牌击败 / 平分。 */
+  | 'showdownWon'
+  | 'showdownLost'
+  | 'showdownTied';
+
+/** 摊牌局按成牌类别计的手数(下标与 POKER_CATS 同序:0 高牌…8 同花顺)。 */
+export interface HoldemPressureMadeCount {
+  won: number;
+  lost: number;
+  tied: number;
+}
+
+/** 本场施压对局的结果统计(按 AI 视角跨手累计);每手只归一类,弃牌局不涉及任何牌力。 */
+export interface HoldemPressureStats {
+  /** AI 主动下注/加注过的已结算对局数。 */
+  hands: number;
+  wonByFold: number;
+  foldedLater: number;
+  showdownWon: number;
+  showdownLost: number;
+  showdownTied: number;
+  /** 固定 9 项,下标为成牌类别;只统计进入摊牌的施压对局。 */
+  made: HoldemPressureMadeCount[];
+}
+
 export interface HoldemState {
   phase: HoldemPhase;
   round: number;
@@ -174,6 +205,8 @@ export interface HoldemState {
   actionLog?: HoldemActionRecord[];
   /** 本场玩家面对下注时的反应次数(按成功决策计,旧档缺省按 0 起算)。 */
   opponentResponseStats?: { facedBet: number; folded: number; continued: number };
+  /** 本场施压对局的结果统计(旧档缺省按 0 起算);只记结果,不含下注时的牌力或意图。 */
+  pressureStats?: HoldemPressureStats;
   history: HoldemRecord[];
 }
 
